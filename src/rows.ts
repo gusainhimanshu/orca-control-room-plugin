@@ -104,7 +104,7 @@ export function needHtml(env: Env, n: NeedRow): string {
   }
   if (target) {
     const bot = n.from ?? 'the bot'
-    body += `<div class="acts"><button class="btn" title="${esc(homeTip(bot))}" ${act(env, goTo(env, target.worktreeId, target.address))}>Open ${esc(bot)}</button></div>`
+    body += `<div class="acts"><button class="btn" title="${esc(n.home ? homeTip(bot) : `Shows the workspace ${bot}'s chat runs in.`)}" ${act(env, goTo(env, target.worktreeId, target.address))}>Open ${esc(bot)}</button></div>`
   }
   const chat = n.kind === 'item' ? chatName(n) : null
   const meta = esc([n.from, n.product, chat && `asked in ${chat}`].filter(Boolean).join(' · ')) + (n.since ? ` · ${ago(n.since)}` : '')

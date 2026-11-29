@@ -25,7 +25,7 @@ and Right move between the tabs, Up and Down between the rows and group headers.
   product worst first with quiet things folded, then the bots. **Press a key for what is behind
   it**: the wall is replaced, in place, by the rows behind that key, which do what they do
   elsewhere (focus an agent or show its workspace, open a PR or site with Orca's confirm, *Open
-  chat to answer*, answer a decision gate after a confirm). **← Dashboard** or Esc goes back, and
+  <bot>*, answer a decision gate after a confirm). **← Dashboard** or Esc goes back, and
   focus returns to the key. A total lists its rows from every product (*Needs you* → the needs-you
   cards, *Working* → the agents working, *PRs failing* → the failing PRs); a product key lists
   that product's agents, items, PRs with their checks, latest CI, sites and recent messages; a bot
@@ -112,13 +112,12 @@ and Right move between the tabs, Up and Down between the rows and group headers.
   - Then one key per bot: its workers, and how many wait on you. Its drawer starts with
     **Open <bot>'s home** (0.10.1): it shows the bot's home folder workspace (`~/.orca/bots/<bot>`,
     the workspace `orca worktree ps` marks `botHome`). Bot chats have no terminal, so a plugin
-    cannot pick one: Orca shows the chat open there last; pick *Home* in its chat list for the Home
-    Chat. **Shift+press** on a bot key opens its home directly. A bot with no home workspace gets
+    cannot pick one: Orca shows the chat open there last. **Shift+press** on a bot key opens its home directly. A bot with no home workspace gets
     no button.
   - Pressing any key (0.8.0) opens a **details drawer** on the same page: beside the wall when the
     tab is wide, below it when narrow. It lists the rows behind the key, the same ones the sidebar's
     Dashboard view lists, and they act the same way: show the workspace or focus the terminal, open
-    the pull request, run or site in your browser (Orca asks first), *Open '<chat>' to answer*, or
+    the pull request, run or site in your browser (Orca asks first), *Open <bot>*, or
     answer a decision gate after an inline confirm. Pressing the key again, **Close**, or Esc closes
     it and puts focus back on the key. Arrow keys move between keys, Enter presses one.
   - Only product keys glow and pulse, and only when red or amber; the pulse is off under

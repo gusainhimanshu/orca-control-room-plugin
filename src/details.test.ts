@@ -93,6 +93,7 @@ function details(s: Snapshot, st: Partial<DetailsState> = {}, answer: () => { ok
     sent,
     saves: () => saves,
     text: () => textOf(html),
+    html: () => html,
     has: (t: string) => textOf(html).includes(t),
     buttons,
     button,
@@ -242,9 +243,24 @@ for (const [chat, asked] of [['Home', 'asked in Home Chat'], ['Planning', "asked
 
 test("a bot item with no home Orca lists opens the workspace Orca shows its running chat in", async () => {
   const v = details({ ...snap, needsYou: [{ ...snap.needsYou[0], ...running, chat: 'Planning' }] })
+  assert.equal(v.button('Open Helper')?.attrs.match(/title="([^"]*)"/)?.[1], "Shows the workspace Helper's chat runs in.")
   await v.press('Open Helper')
   assert.deepEqual(v.navigated, [running])
   assert.ok(!/now click|then answer/i.test(v.text()))
+})
+
+test("a bot item with a home but no known chat still gets 'Open <bot>' and no 'asked in'", () => {
+  const v = details({ ...snap, needsYou: [{ ...snap.needsYou[0], home: 'folder:home-h' }] })
+  assert.ok(v.button('Open Helper'))
+  assert.ok(v.has('Helper · Alpha'))
+  assert.ok(!v.has('asked in'))
+})
+
+test('a bot name and a chat title carrying markup are escaped in the button and the meta line', () => {
+  const v = details({ ...snap, needsYou: [{ ...snap.needsYou[0], from: 'A<b>', chat: '<img src=x>', home: 'folder:home-h' }] })
+  assert.ok(!/<img|<b>/.test(v.html()), v.html())
+  assert.ok(v.button('Open A<b>'))
+  assert.ok(v.has("A<b> · Alpha · asked in '<img src=x>'"))
 })
 
 test("a bot item whose chat Orca doesn't show keeps its options as text and has no button", () => {

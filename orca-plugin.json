@@ -86,7 +86,7 @@
       {
         "key": "allowAnswer",
         "title": "Allow answering from the panel",
-        "description": "Decision gates waiting on you get answer buttons in the Queue. Nothing is sent until you confirm. Bot items cannot be answered from the panel; their options open the bot's chat.",
+        "description": "Decision gates waiting on you get answer buttons in the Queue. Nothing is sent until you confirm. Bot items cannot be answered from the panel; their card shows the options and opens the bot's home.",
         "type": "boolean",
         "default": true
       },
