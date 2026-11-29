@@ -256,7 +256,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const r = await orca.host.call('terminal.focus', { terminalId: address }).catch(() => null)
       if (r?.focused) return { ok: true }
     }
-    // Chats and closed terminals: show the workspace they live in.
+    // Chats (orca_session_id:) and closed terminals: show the workspace they live in. Orca 1.4.281 has no way to focus one chat.
     const r = await orca.host.call('workspace.open', { workspaceId: worktreeId }).catch(() => null)
     return { ok: !!r?.opened }
   })

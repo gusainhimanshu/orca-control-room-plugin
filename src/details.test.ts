@@ -4,7 +4,7 @@ import { assert, test } from 'orca/testing'
 import { asCollapsed, asTab, detailsHtml, type DetailsState, type TabId } from './details'
 import type { AgentRow } from './model'
 import { emptySnapshot, type Snapshot } from './protocol'
-import { gateState, takeSnap, type Env } from './rows'
+import { gateState, type Env } from './rows'
 
 const snap: Snapshot = {
   ...emptySnapshot(),
@@ -93,6 +93,7 @@ function details(s: Snapshot, st: Partial<DetailsState> = {}, answer: () => { ok
     sent,
     saves: () => saves,
     text: () => textOf(html),
+    html: () => html,
     has: (t: string) => textOf(html).includes(t),
     buttons,
     button,
@@ -219,50 +220,53 @@ test('with answering turned off, a gate shows its options as labels and nothing 
   assert.ok(v.has('Read-only'))
 })
 
-test("a bot item without a known home falls back to the chat's workspace, names the chat and shows the callout; nothing is sent", async () => {
-  const item = { ...snap.needsYou[0], worktreeId: 'f::/bots', address: 'orca_session_id:bot-chat-1', chat: 'Planning' }
-  const v = details({ ...snap, needsYou: [item] })
-  assert.ok(v.has('no'))
-  assert.equal(v.buttons().filter((b) => /^(no|yes)/.test(b.text)).length, 0)
-  const open = v.button("Open 'Planning' to answer")
-  assert.ok(open)
-  assert.match(open.attrs, /'Planning' in its chat list/)
-  assert.ok(!v.has('Now click'))
-  await v.press("Open 'Planning' to answer")
-  assert.deepEqual(v.navigated, [{ worktreeId: 'f::/bots', address: 'orca_session_id:bot-chat-1' }])
-  assert.ok(v.has("Now click the 'Planning' chat in Helper's sidebar then answer: Merge now? yes (recommended) no"))
-  assert.deepEqual(v.sent, [])
-  await v.press('Dismiss')
-  assert.ok(!v.has('Now click'))
+const running = { worktreeId: 'f::/bots', address: 'orca_session_id:bot-chat-1' }
+for (const [chat, asked] of [['Home', 'asked in Home Chat'], ['Planning', "asked in 'Planning'"]] as const) {
+  for (const [state, where] of [['idle', {}], ['running', running]] as const) {
+    test(`'Open <bot>' shows the bot's home in one click, for a ${state} ${chat} chat; the chat is a fact in the meta line; no directions, nothing sent`, async () => {
+      const item = { ...snap.needsYou[0], ...where, chat, home: 'folder:home-h' }
+      const v = details({ ...snap, needsYou: [item] })
+      assert.ok(v.has(`Helper · Alpha · ${asked}`))
+      assert.equal(v.buttons().filter((b) => /^(no|yes)/.test(b.text)).length, 0)
+      assert.equal(v.button(/to answer/), undefined)
+      const open = v.button('Open Helper')
+      assert.ok(open)
+      assert.ok(!/pick|click/i.test(open.attrs), open.attrs)
+      await v.press('Open Helper')
+      assert.deepEqual(v.navigated, [{ worktreeId: 'folder:home-h', address: null }])
+      assert.ok(!/now click|then answer|pick /i.test(v.text()), v.text())
+      assert.equal(v.button('Dismiss'), undefined)
+      assert.deepEqual(v.sent, [])
+    })
+  }
+}
+
+test("a bot item with no home Orca lists opens the workspace Orca shows its running chat in", async () => {
+  const v = details({ ...snap, needsYou: [{ ...snap.needsYou[0], ...running, chat: 'Planning' }] })
+  assert.equal(v.button('Open Helper')?.attrs.match(/title="([^"]*)"/)?.[1], "Shows the workspace Helper's chat runs in.")
+  await v.press('Open Helper')
+  assert.deepEqual(v.navigated, [running])
+  assert.ok(!/now click|then answer/i.test(v.text()))
 })
 
-test("'Open … to answer' lands on the bot's home over the chat's workspace; Home Chat by name; the callout clears once answered", async () => {
-  const item = { ...snap.needsYou[0], worktreeId: 'f::/bots', address: 'orca_session_id:bot-chat-1', chat: 'Home', home: 'folder:home-h' }
-  const v = details({ ...snap, needsYou: [item] })
-  await v.press('Open Home Chat to answer')
-  assert.deepEqual(v.navigated, [{ worktreeId: 'folder:home-h', address: null }])
-  assert.ok(v.has("Now click Home Chat in Helper's sidebar then answer: Merge now?"))
-  // A reading where the item still needs the owner keeps it; one where it no longer does clears it.
-  takeSnap(v.env, { ...snap, needsYou: [item] })
-  assert.equal(v.env.gate.landed, 'item:i1')
-  takeSnap(v.env, { ...snap, needsYou: [] })
-  assert.equal(v.env.gate.landed, null)
-  takeSnap(v.env, { ...snap, needsYou: [item] })
-  v.env.redraw()
-  assert.ok(!v.has('Now click'))
-})
-
-test("a bot item with a home but no chat Orca shows still opens the home, with a generic label", async () => {
+test("a bot item with a home but no known chat still gets 'Open <bot>' and no 'asked in'", () => {
   const v = details({ ...snap, needsYou: [{ ...snap.needsYou[0], home: 'folder:home-h' }] })
-  await v.press('Open chat to answer')
-  assert.deepEqual(v.navigated, [{ worktreeId: 'folder:home-h', address: null }])
-  assert.ok(v.has("Now click the chat that owns this item in Helper's sidebar"))
+  assert.ok(v.button('Open Helper'))
+  assert.ok(v.has('Helper · Alpha'))
+  assert.ok(!v.has('asked in'))
+})
+
+test('a bot name and a chat title carrying markup are escaped in the button and the meta line', () => {
+  const v = details({ ...snap, needsYou: [{ ...snap.needsYou[0], from: 'A<b>', chat: '<img src=x>', home: 'folder:home-h' }] })
+  assert.ok(!/<img|<b>/.test(v.html()), v.html())
+  assert.ok(v.button('Open A<b>'))
+  assert.ok(v.has("A<b> · Alpha · asked in '<img src=x>'"))
 })
 
 test("a bot item whose chat Orca doesn't show keeps its options as text and has no button", () => {
   const v = details(snap)
   assert.ok(v.has('no'))
-  assert.equal(v.button(/^Open .* to answer$/), undefined)
+  assert.equal(v.button(/^Open /), undefined)
 })
 
 test('a Product:Name site shows with its product on Ship; an unknown product stays under Sites', () => {

@@ -25,7 +25,7 @@ and Right move between the tabs, Up and Down between the rows and group headers.
   product worst first with quiet things folded, then the bots. **Press a key for what is behind
   it**: the wall is replaced, in place, by the rows behind that key, which do what they do
   elsewhere (focus an agent or show its workspace, open a PR or site with Orca's confirm, *Open
-  chat to answer*, answer a decision gate after a confirm). **← Dashboard** or Esc goes back, and
+  <bot>*, answer a decision gate after a confirm). **← Dashboard** or Esc goes back, and
   focus returns to the key. A total lists its rows from every product (*Needs you* → the needs-you
   cards, *Working* → the agents working, *PRs failing* → the failing PRs); a product key lists
   that product's agents, items, PRs with their checks, latest CI, sites and recent messages; a bot
@@ -43,18 +43,17 @@ and Right move between the tabs, Up and Down between the rows and group headers.
   Dispatches it mailed; a pull request hangs off the worker of the item that links it (else off
   the bot). Pull requests are coloured by CI (the item link's checks, else the Ship board's).
   Amber marks what waits on you: a bot with *needs you* items, a worker waiting on input. Press a
-  node to go there: a bot's chat or a worker's terminal or workspace, or a PR in your browser.
+  node to go there: a bot's workspace or a worker's terminal or workspace, or a PR in your browser.
   Below it, one card per bot: what it is doing now, open items, workers, and the first line of the
   last thing it said. Built only from the reads below; drawn as indented rows in Orca's theme
   colours, with no motion.
 - **Queue**: *Needs you* first: every bot's items with status *needs you*, with the bot's ask and
-  its options as plain text. Orca offers no way to answer a bot item for you outside its chat, and
-  a plugin cannot switch to one particular chat (chats are not terminals), so the item gets one
-  **Open '<chat>' to answer** button (*Open Home Chat to answer* for the Home Chat): it opens the
-  bot's home workspace (0.10.2; when Orca lists no home, the workspace Orca shows the chat in), and
-  a large amber callout under the row says *Now click the '<chat>' chat in <bot>'s sidebar*, then
-  the question and its options. The callout stays until you dismiss it or the item no longer needs
-  you. It sends nothing. Agents waiting on your input or permission are added too, and open
+  its options as plain text, and the chat it was asked in as a fact in its meta line (*asked in
+  Home Chat*, *asked in '<chat>'*). Orca offers no way to answer a bot item for you outside its
+  chat, and a plugin cannot focus one particular chat (chats are not terminals), so the item gets
+  one **Open <bot>** button (0.12.1): one click shows the bot's home workspace, with the chat that
+  was open there last (when Orca lists no home, the workspace Orca shows the chat in). It sends
+  nothing and gives no directions. Agents waiting on your input or permission are added too, and open
   orchestration decision gates, which you can answer here (below). Then
   *Open work*: every bot's other open items (in progress, planned), grouped by product, plus
   orchestration tasks that no bot item already tracks.
@@ -113,13 +112,12 @@ and Right move between the tabs, Up and Down between the rows and group headers.
   - Then one key per bot: its workers, and how many wait on you. Its drawer starts with
     **Open <bot>'s home** (0.10.1): it shows the bot's home folder workspace (`~/.orca/bots/<bot>`,
     the workspace `orca worktree ps` marks `botHome`). Bot chats have no terminal, so a plugin
-    cannot pick one: Orca shows the chat open there last; pick *Home* in its chat list for the Home
-    Chat. **Shift+press** on a bot key opens its home directly. A bot with no home workspace gets
+    cannot pick one: Orca shows the chat open there last. **Shift+press** on a bot key opens its home directly. A bot with no home workspace gets
     no button.
   - Pressing any key (0.8.0) opens a **details drawer** on the same page: beside the wall when the
     tab is wide, below it when narrow. It lists the rows behind the key, the same ones the sidebar's
     Dashboard view lists, and they act the same way: show the workspace or focus the terminal, open
-    the pull request, run or site in your browser (Orca asks first), *Open '<chat>' to answer*, or
+    the pull request, run or site in your browser (Orca asks first), *Open <bot>*, or
     answer a decision gate after an inline confirm. Pressing the key again, **Close**, or Esc closes
     it and puts focus back on the key. Arrow keys move between keys, Enter presses one.
   - Only product keys glow and pulse, and only when red or amber; the pulse is off under
@@ -182,7 +180,7 @@ What Orca 1.4.271 offers the **owner** to answer, checked before building this:
   reading, and that the answer is non-empty and under 2,000 characters.
 - **Bot items**: no owner path. Every `orca bot item` write (`comment`, `set`, ...) acts as the
   *bot* from its own chat, and the plugin host API has no bot or item methods, so the panel does
-  not pretend: an item's options are plain text and one button opens the bot's chats, where you
+  not pretend: an item's options are plain text and one button opens the bot's home, where you
   answer. No composer or prefill method exists either, so the choice cannot be typed in for you.
 
 ### Site pings: the only network requests
