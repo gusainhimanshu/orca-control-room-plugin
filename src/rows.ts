@@ -6,15 +6,9 @@ import type { Detail } from './deck'
 import { MAX_RESOLUTION, type NeedRow } from './model'
 import type { Snapshot } from './protocol'
 
-/** Answering a gate: typed drafts, the answer awaiting confirmation, how sending went; `landed`: the item whose chat was just opened. */
-export type GateState = { drafts: Map<string, string>; pending: { key: string; text: string } | null; sending: boolean; outcome: Map<string, { ok: boolean; text: string }>; landed: string | null }
-export const gateState = (): GateState => ({ drafts: new Map(), pending: null, sending: false, outcome: new Map(), landed: null })
-
-/** Takes a new reading; the "now click" callout goes once its item no longer needs the owner. */
-export function takeSnap(env: Env, snap: Snapshot): void {
-  env.snap = snap
-  if (env.gate.landed && !snap.needsYou.some((n) => n.key === env.gate.landed)) env.gate.landed = null
-}
+/** Answering a gate: typed drafts, the answer awaiting confirmation, how sending went. */
+export type GateState = { drafts: Map<string, string>; pending: { key: string; text: string } | null; sending: boolean; outcome: Map<string, { ok: boolean; text: string }> }
+export const gateState = (): GateState => ({ drafts: new Map(), pending: null, sending: false, outcome: new Map() })
 
 export type Env = {
   snap: Snapshot
@@ -61,23 +55,9 @@ export const ul = (items: string[]) => (items.length ? `<ul>${items.join('')}</u
 const plainLabel = (o: string) => o.replace(/ \(recommended\)$/, '')
 /** The chat as the owner sees it in the bot's sidebar: Home Chat, a titled chat, or unknown. */
 const chatName = (n: NeedRow) => (n.chat === 'Home' ? 'Home Chat' : n.chat ? `'${n.chat}'` : null)
-/** Orca can show the bot's home but not switch to one of its chats, so the button lands there and the callout names the chat to pick. */
-const openChatTip = (n: NeedRow) =>
-  `Opens ${n.from ?? 'the bot'}'s home. Orca can't open one chat or answer for you from here: pick ${chatName(n) ?? 'the chat that owns this item'} in its chat list and answer there.`
-/** Where "Open chat to answer" goes: the bot's home, else the workspace Orca shows the chat in. */
+/** Where "Open <bot>" goes: the bot's home, else the workspace Orca shows its chat in. A plugin can show a workspace but not focus one chat (chats are not terminals). */
 export const answerTarget = (n: NeedRow): { worktreeId: string; address: string | null } | null =>
   n.home ? { worktreeId: n.home, address: null } : n.worktreeId ? { worktreeId: n.worktreeId, address: n.address } : null
-
-/** The big amber "now click" callout shown after "Open … to answer", until dismissed or the item is answered. */
-function landedHtml(env: Env, n: NeedRow): string {
-  const bot = n.from ?? 'the bot'
-  const name = chatName(n)
-  const click = name === 'Home Chat' ? `Now click Home Chat in ${bot}'s sidebar` : name ? `Now click the ${name} chat in ${bot}'s sidebar` : `Now click the chat that owns this item in ${bot}'s sidebar`
-  const options = n.decisions.flatMap((d) => d.options)
-  return `<div class="callout" role="status"><p class="big">${esc(click)}</p>
-    <p>then answer: ${esc(n.question || n.title)}</p>${options.length ? `<ul class="opts">${options.map((o) => `<li>${esc(o)}</li>`).join('')}</ul>` : ''}
-    <div class="acts"><button class="btn" ${act(env, () => ((env.gate.landed = null), env.redraw()))}>Dismiss</button></div></div>`
-}
 
 /** Step 1: pick an option or type an answer; nothing is sent here. */
 export function askGate(env: Env, key: string, text: string): void {
@@ -123,15 +103,11 @@ export function needHtml(env: Env, n: NeedRow): string {
     if (done) body += `<p class="q" style="color:var(${done.ok ? '--ok' : '--bad'})">${esc(done.text)}</p>`
   }
   if (target) {
-    const land = () => {
-      env.gate.landed = n.key
-      env.navigate(target.worktreeId, target.address)
-      env.redraw()
-    }
-    body += `<div class="acts"><button class="btn" title="${esc(openChatTip(n))}" ${act(env, land)}>Open ${esc(chatName(n) ?? 'chat')} to answer</button></div>`
-    if (g.landed === n.key) body += landedHtml(env, n)
+    const bot = n.from ?? 'the bot'
+    body += `<div class="acts"><button class="btn" title="${esc(homeTip(bot))}" ${act(env, goTo(env, target.worktreeId, target.address))}>Open ${esc(bot)}</button></div>`
   }
-  const meta = esc(n.from ? `${n.from} · ${n.product}` : n.product) + (n.since ? ` · ${ago(n.since)}` : '')
+  const chat = n.kind === 'item' ? chatName(n) : null
+  const meta = esc([n.from, n.product, chat && `asked in ${chat}`].filter(Boolean).join(' · ')) + (n.since ? ` · ${ago(n.since)}` : '')
   // A row holding buttons cannot itself be one.
   return row(env, answerable || openChat || !n.worktreeId ? null : goTo(env, n.worktreeId, n.address), n.title, meta, body)
 }
@@ -150,8 +126,8 @@ export const flowHtml = (env: Env, f: Detail['flows'][number]) =>
   row(env, f.worktreeId ? goTo(env, f.worktreeId, f.address) : null, f.subject || f.type, `${f.waiting ? pill(['Waiting on you', 'warning']) : ''}${pill([f.type, 'neutral'])}${esc(`${f.from} → ${f.to}`)}${f.line ? ` · ${esc(f.line)}` : ''}`)
 export const workerHtml = (env: Env, w: Detail['bots'][number]['workers'][number]) => row(env, w.worktreeId ? goTo(env, w.worktreeId, w.address) : null, w.label, pill(AGENT_WORD[w.state]))
 
-/** Orca can't switch to one bot chat from a plugin (bot chats have no terminal), so the home shows the chat open there last. */
-export const homeTip = (bot: string) => `Shows ${bot}'s home workspace in Orca. Orca opens the chat that was open there last; pick Home in its chat list for the Home Chat.`
+/** A plugin can't focus one bot chat (bot chats have no terminal), so the home shows the chat open there last. */
+export const homeTip = (bot: string) => `Shows ${bot}'s home workspace in Orca, with the chat that was open there last.`
 export const homeHtml = (env: Env, b: Detail['bots'][number]) =>
   b.home ? `<div class="acts"><button class="btn" title="${esc(homeTip(b.name))}" ${act(env, goTo(env, b.home, null))}>Open ${esc(b.name)}'s home</button></div>` : ''
 

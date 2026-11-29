@@ -108,9 +108,9 @@ export type NeedRow = {
   since: number | null
   worktreeId: string | null
   address: string | null
-  /** A bot item's chat title, when known: Orca can show the bot's workspace but not switch to one chat. */
+  /** A bot item's chat title, when known; shown as a fact. A plugin can show the bot's workspace but not focus one chat. */
   chat?: string | null
-  /** The asking bot's home workspace (`botHomes`): where "Open chat to answer" lands, since its chat list is there. */
+  /** The asking bot's home workspace (`botHomes`): where "Open <bot>" lands, since its chat list is there. */
   home?: string | null
 }
 /** `via`: the bot that owns the item, or the Run's objective. */
@@ -291,7 +291,7 @@ export function buildQueue(input: QueueInput): { needsYou: NeedRow[]; open: Grou
       const title = item.title || `#${item.number ?? item.uid}`
       if (status === 'needs_you') {
         const q = item.question
-        // The bot's chat, when Orca shows it as an agent: its workspace is where the owner answers.
+        // The bot's chat, when Orca shows it as an agent: "Open <bot>" falls back to its workspace (a chat itself can't be focused).
         const chat = item.chat?.id ? agents.get(`orca_session_id:${item.chat.id}`) : undefined
         needsYou.push({
           key: `item:${item.uid}`,

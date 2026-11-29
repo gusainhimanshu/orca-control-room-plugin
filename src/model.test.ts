@@ -153,7 +153,7 @@ test('queue: bot items first; Runs add gates and untracked tasks; waiting agents
   )
 })
 
-test("a needs-you item navigates to its bot's chat when Orca shows that chat as an agent", () => {
+test("a needs-you item gets its bot chat's workspace when Orca shows that chat as an agent", () => {
   const office = buildOffice(
     [{ worktreeId: 'f::/bots', repoId: 'f', agents: [{ paneKey: 'b1', address: 'orca_session_id:bot-chat-1', state: 'waiting' }] }],
     products
