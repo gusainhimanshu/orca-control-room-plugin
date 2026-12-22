@@ -1,6 +1,6 @@
 // The Dashboard as a wall of keys: pure functions from a Snapshot to rows of keys. No I/O, no clock
 // beyond the `now` passed in, no DOM: src/dashboard.ts draws what these return.
-import type { AgentRow, AgentState, Checks, FlowRow, NeedRow, PrRow, ShipRow, TaskRow } from './model'
+import { clock, running, type AgentRow, type AgentState, type Checks, type FlowRow, type NeedRow, type PrRow, type ShipRow, type TaskRow } from './model'
 import type { OverviewBot } from './overview'
 import type { Snapshot } from './protocol'
 import { siteGroup, type SiteRow } from './sites'
@@ -118,11 +118,11 @@ export function productKeys(product: string, s: Snapshot, sites: SiteRow[]): Key
     keys.push({ id: id(n.key), icon: 'flag', label: n.title, sub: n.from ? `${n.from} asks` : 'Decision gate', tone: 'warning', kpis: ['needs'], of: of('need', n.key) })
   }
   const agents = s.office.find((g) => g.product === product)?.items ?? []
-  for (const a of agents.filter((x) => x.state !== 'idle')) {
+  for (const a of agents.filter(running.agent)) {
     const d = AGENT[a.state]
-    keys.push({ id: id(`agent:${a.key}`), icon: d.icon, label: a.title, sub: d.word, tone: d.tone, kpis: d.kpis, of: of('agent', a.key) })
+    keys.push({ id: id(`agent:${a.key}`), icon: d.icon, label: a.title, sub: a.failedAt ? `idle, last run failed ${clock(a.failedAt)}` : d.word, tone: d.tone, kpis: d.kpis, of: of('agent', a.key) })
   }
-  const idle = agents.filter((x) => x.state === 'idle').length
+  const idle = agents.filter((x) => !running.agent(x)).length
   if (idle) keys.push({ id: id('idle'), icon: 'agent', label: plural(idle, 'agent'), value: String(idle), sub: 'idle', tone: 'neutral', kpis: [], of: of('idle') })
 
   const ship = s.ship.filter((r) => r.product === product)
@@ -251,7 +251,9 @@ export const isActive = (last: number | undefined, now: number, days: number) =>
  */
 export function activeOnly(s: Snapshot, now: number): { view: Snapshot; hidden: string[] } {
   if (!(s.activeDays > 0)) return { view: s, hidden: [] }
-  const hidden = [...new Set(s.projects)].filter((p) => !isActive(s.lastActive[p], now, s.activeDays))
+  // A cleared failure must stay findable, so its project shows whatever its age.
+  const kept = new Set(s.office.filter((g) => g.items.some((a) => a.failedAt)).map((g) => g.product))
+  const hidden = [...new Set(s.projects)].filter((p) => !kept.has(p) && !isActive(s.lastActive[p], now, s.activeDays))
   if (!hidden.length) return { view: s, hidden }
   const gone = new Set(hidden)
   const keep = (x: { product: string }) => !gone.has(x.product)
@@ -318,7 +320,7 @@ export function rowsBehind(of: Scope, s: Snapshot): Detail {
       d.needs = s.needsYou.filter((n) => n.product === product && n.kind !== 'agent')
       Object.assign(d, { agents: mine, ship, sites, tasks, flows: s.flows.find((g) => g.product === product)?.items ?? [] })
       break
-    case 'idle': d.agents = mine.filter((a) => a.state === 'idle'); break
+    case 'idle': d.agents = mine.filter((a) => !running.agent(a)); break
     case 'prs': d.ship = prsWhere(ship, quiet); break
     case 'sites': d.sites = sites.filter((x) => x.state === 'up'); break
     case 'open': d.tasks = tasks; break

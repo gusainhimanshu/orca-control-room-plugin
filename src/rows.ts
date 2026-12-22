@@ -3,7 +3,7 @@
 // what it does, so tests run them in plain Node. Rows only navigate or open a link (Orca asks first);
 // the one write, answering a decision gate, happens only after an inline Confirm.
 import type { Detail } from './deck'
-import { MAX_RESOLUTION, type NeedRow } from './model'
+import { clock, MAX_RESOLUTION, type NeedRow } from './model'
 import type { Snapshot } from './protocol'
 
 /** Answering a gate: typed drafts, the answer awaiting confirmation, how sending went. */
@@ -35,6 +35,7 @@ export const REVIEW_WORD: Record<string, Word> = { approved: ['Approved', 'succe
 export const SITE_WORD: Record<string, Word> = { up: ['Up', 'success'], degraded: ['Degraded', 'warning'], down: ['Down', 'danger'] }
 export const RUN_WORD: Record<string, Word> = { pass: ['CI passed', 'success'], fail: ['CI failed', 'danger'], running: ['CI running', 'warning'] }
 export const pill = ([word, tone]: Word) => `<span class="pill" data-tone="${tone}">${esc(word)}</span>`
+const statePill = (a: { state: string; failedAt?: number }) => pill(a.failedAt ? ['Idle, last run failed', 'neutral'] : AGENT_WORD[a.state])
 
 /** Registers what a button does and returns its attribute. */
 export const act = (env: Env, fn: () => void) => `data-act="${env.acts.push(fn) - 1}"`
@@ -114,7 +115,7 @@ export function needHtml(env: Env, n: NeedRow): string {
 
 // One renderer per kind of row, shared by the drawer and the Details tabs.
 export const agentHtml = (env: Env, a: Detail['agents'][number]) =>
-  row(env, goTo(env, a.worktreeId, a.address), a.title, `${pill(AGENT_WORD[a.state])}${esc(a.workspace)}${a.since ? ` · ${ago(a.since)}` : ''}${a.detail ? ` · ${esc(a.detail)}` : ''}`)
+  row(env, goTo(env, a.worktreeId, a.address), a.title, `${statePill(a)}${esc(a.workspace)}${a.failedAt ? ` · failed ${esc(clock(a.failedAt))}` : a.since ? ` · ${ago(a.since)}` : ''}${a.detail ? ` · ${esc(a.detail)}` : ''}`)
 export const prHtml = (env: Env, p: Detail['ship'][number]['prs'][number]) =>
   row(env, openUrl(env, p.url), `#${p.number} ${p.title}`, `${p.draft ? pill(['Draft', 'neutral']) : ''}${pill(CHECK_WORD[p.checks])}${pill(REVIEW_WORD[p.review])}`)
 export const runHtml = (env: Env, r: Detail['ship'][number]) =>
@@ -124,7 +125,7 @@ export const siteHtml = (env: Env, x: Detail['sites'][number]) =>
 export const taskHtml = (env: Env, t: Detail['tasks'][number]) => row(env, null, t.title, esc(`${t.status} · ${t.via}`))
 export const flowHtml = (env: Env, f: Detail['flows'][number]) =>
   row(env, f.worktreeId ? goTo(env, f.worktreeId, f.address) : null, f.subject || f.type, `${f.waiting ? pill(['Waiting on you', 'warning']) : ''}${pill([f.type, 'neutral'])}${esc(`${f.from} → ${f.to}`)}${f.line ? ` · ${esc(f.line)}` : ''}`)
-export const workerHtml = (env: Env, w: Detail['bots'][number]['workers'][number]) => row(env, w.worktreeId ? goTo(env, w.worktreeId, w.address) : null, w.label, pill(AGENT_WORD[w.state]))
+export const workerHtml = (env: Env, w: Detail['bots'][number]['workers'][number]) => row(env, w.worktreeId ? goTo(env, w.worktreeId, w.address) : null, w.label, `${statePill(w)}${w.failedAt ? `failed ${esc(clock(w.failedAt))}` : ''}`)
 
 /** A plugin can't focus one bot chat (bot chats have no terminal), so the home shows the chat open there last. */
 export const homeTip = (bot: string) => `Shows ${bot}'s home workspace in Orca, with the chat that was open there last.`

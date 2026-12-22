@@ -124,7 +124,7 @@ function flows(env: Env, st: DetailsState, changed: () => void): string {
   )
 }
 
-const runText = (run: ShipRow['latestRun']) => (!run ? 'No runs' : `${run.name} ${run.result === 'pass' ? 'passed' : run.result === 'fail' ? 'failed' : 'running'}`)
+const runText = ({ latestRun: run, noneRan: n }: ShipRow) => (!run ? (!n ? 'No runs' : n === 1 ? 'The only run did not really run' : `None of the last ${n} runs really ran`) : `${run.name} ${run.result === 'pass' ? 'passed' : run.result === 'fail' ? 'failed' : 'running'}`)
 const siteAlert = (rows: SiteRow[]): Alert => {
   const n = (x: string) => rows.filter((r) => r.state === x).length
   return worst(n('down') ? { tone: 'danger', text: `${n('down')} down` } : null, n('degraded') ? { tone: 'warning', text: `${n('degraded')} degraded` } : null)
@@ -163,7 +163,7 @@ function ship(env: Env, st: DetailsState, changed: () => void): string {
     const sites = s.sites.filter((x) => siteGroup(x, s.projects) === r.product)
     const run = r.latestRun
     const failing = r.prs.filter((p) => p.checks === 'fail').length
-    const alert = worst(run?.result === 'fail' ? { tone: 'danger', text: runText(run) } : null, failing ? { tone: 'danger', text: `${failing} PR${failing === 1 ? '' : 's'} failing` } : null, siteAlert(sites))
+    const alert = worst(run?.result === 'fail' ? { tone: 'danger', text: runText(r) } : null, failing ? { tone: 'danger', text: `${failing} PR${failing === 1 ? '' : 's'} failing` } : null, siteAlert(sites))
     // Collapsed: only a running or failed run, PRs whose checks run or fail or that have changes asked, and sites not up.
     const prs = r.error ? [] : r.prs.filter(running.pr)
     const down = sites.filter(running.site)
@@ -173,7 +173,7 @@ function ship(env: Env, st: DetailsState, changed: () => void): string {
     const prBody = r.error ? row(env, null, r.repo, pill([r.error, 'warning'])) : r.prs.length ? r.prs.map((p) => prHtml(env, p)).join('') : row(env, null, `${r.repo} · no open pull requests`, '')
     out += g({
       name: r.product,
-      note: `${runText(run)} · ${r.error ? 'unreadable' : `${r.prs.length} open`}`,
+      note: `${runText(r)} · ${r.error ? 'unreadable' : `${r.prs.length} open`}`,
       alert,
       preview: shownN ? ul([...(showRun ? [runHtml(env, r)] : []), ...prs.map((p) => prHtml(env, p)), ...down.map((x) => siteHtml(env, x))]) : '',
       hidden: total - shownN,

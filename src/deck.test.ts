@@ -1,7 +1,7 @@
 // The Dashboard's wall of keys, from invented data.
 import { assert, test } from 'orca/testing'
 import { activeOnly, botKeys, buildDeck, DAY_MS, isActive, headLine, highlighted, isEmpty, keyById, kpiCounts, moveFocus, productRows, QUIET_ROW, rowsBehind, SITES_ROW, worstTone, type Box } from './deck'
-import type { AgentRow, PrRow } from './model'
+import { clock, type AgentRow, type PrRow } from './model'
 import { emptySnapshot, type Snapshot } from './protocol'
 import type { SiteRow } from './sites'
 import { detailHtml, gateState, type Env } from './rows'
@@ -250,6 +250,22 @@ test('the Dashboard shows only active projects; Needs you still counts every que
   assert.deepEqual(rowsBehind({ kpi: 'needs' }, activeOnly(s, now).view).needs.map((n) => n.key), ['item:i1', 'agent:b1'])
   // Off (0, as an older snapshot reads) hides nothing.
   assert.equal(buildDeck({ ...s, activeDays: 0 }, now).hidden, 0)
+})
+
+test('a chat whose failure a newer run cleared keeps its own grey key, in no count, and never folds or ages away', () => {
+  const now = 100 * DAY_MS
+  const cleared: AgentRow = { ...agent('old', 'idle'), failedAt: now - 40 * DAY_MS }
+  const s: Snapshot = { ...snap, office: [{ product: 'Gamma', items: [cleared, agent('g1', 'idle')] }], activeDays: 15, lastActive: { Alpha: now } }
+  assert.deepEqual(activeOnly(s, now).hidden, ['Beta'])
+  const deck = buildDeck(s, now)
+  const key = deck.rows.flatMap((r) => r.keys).find((k) => k.id === 'Gamma:agent:old')!
+  assert.equal(key.tone, 'neutral')
+  assert.equal(key.sub, `idle, last run failed ${clock(cleared.failedAt!)}`)
+  assert.equal(deck.kpis.find((k) => k.id === 'kpi:errored')?.value, '0')
+  assert.equal(deck.rows.flatMap((r) => r.keys).find((k) => k.id === 'Gamma:idle')?.value, '1')
+  const { view } = activeOnly(s, now)
+  assert.deepEqual(rowsBehind(key.of, view).agents.map((a) => a.key), ['old'])
+  assert.deepEqual(rowsBehind({ product: 'Gamma', part: 'idle' }, view).agents.map((a) => a.key), ['g1'])
 })
 
 test("a bot's drawer opens with 'Open <bot>'s home', which shows its home workspace; no home, no button", () => {

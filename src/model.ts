@@ -13,7 +13,8 @@ export type RawAgent = {
   displayName?: string | null
   toolName?: string | null
   lastAssistantMessage?: string | null
-  mainAgent?: { outcome?: string } | null
+  /** The chat's own turn, apart from child workers; Orca drops `outcome` when a new turn starts. */
+  mainAgent?: { state?: string; outcome?: string; stateStartedAt?: number } | null
 }
 export type RawWorktree = { worktreeId: string; repoId?: string; repo?: string; displayName?: string; lastActivityAt?: number; agents?: RawAgent[]; bot?: string; botHome?: boolean }
 export type RawRun = { id: string; objective?: string; legacy?: boolean }
@@ -93,6 +94,8 @@ export type AgentRow = {
   detail: string
   worktreeId: string
   address: string
+  /** Its last run failed at this time (ms), but a newer real run in its workspace cleared that: idle, and always listed. */
+  failedAt?: number
 }
 export type Group<T> = { product: string; items: T[] }
 export type Decision = { prompt: string; options: string[] }
@@ -138,6 +141,8 @@ export type ShipRow = {
   repo: string
   prs: PrRow[]
   latestRun: { name: string; result: 'pass' | 'fail' | 'running'; url: string; at: number } | null
+  /** How many recent runs were read when every one was skipped or cancelled. */
+  noneRan?: number
   error: string | null
 }
 
@@ -175,9 +180,10 @@ export function githubRepos(repos: RawRepo[]): { product: string; repo: string }
 }
 
 export function agentState(a: RawAgent): AgentState {
-  if (a.mainAgent?.outcome === 'failure') return 'errored'
+  // What runs now comes first: child workers can still be at it after the main turn failed.
   if (a.state === 'working') return 'working'
   if (a.state === 'blocked' || a.state === 'waiting') return 'waiting'
+  if (a.mainAgent?.outcome === 'failure') return 'errored'
   return 'idle'
 }
 
@@ -186,14 +192,123 @@ const firstLine = (s: string | null | undefined, max = 140) => {
   return line.length > max ? line.slice(0, max - 1) + '…' : line
 }
 
-/** Agents that still have a terminal or chat to go to, grouped by product. */
-export function buildOffice(worktrees: RawWorktree[], products: Map<string, string>): Group<AgentRow>[] {
+// ---- The last real run ----
+/** Which failures show as errored: only a workspace's last real run, or every chat whose own last run failed. */
+export type StatusRule = 'last' | 'every'
+export const asRule = (v: unknown): StatusRule => (v === 'every' ? 'every' : 'last')
+
+/**
+ * When runs started. Orca says when a finished run ended but not when it started, so the worker notes
+ * starts as it sees chats go from not running to running. `start` is never earlier than proven, and 0 when nobody saw it.
+ */
+export type RunLog = {
+  /** When the last reading was asked for, 0 before the first. */
+  readAt: number
+  /** By pane key; `at`: since when Orca says it has been running or not. */
+  chats: Record<string, { running: boolean; at: number; start: number }>
+  /** By workspace: the latest start of a run that ended well. */
+  good: Record<string, number>
+  /** The workspaces the last reading covered: only there does a chat it did not list count as new. */
+  workspaces: string[]
+}
+export const emptyRunLog = (): RunLog => ({ readAt: 0, chats: {}, good: {}, workspaces: [] })
+/** A run log from storage without its damaged entries, which only leaves failures red for longer. */
+export const asRunLog = (v: unknown): RunLog => {
+  const o = (v && typeof v === 'object' ? v : {}) as Partial<Record<keyof RunLog, unknown>>
+  if (typeof o.readAt !== 'number') return emptyRunLog()
+  const sound = <T>(x: unknown, ok: (e: T) => boolean) => Object.fromEntries(Object.entries((x && typeof x === 'object' ? x : {}) as Record<string, T>).filter(([, e]) => ok(e)))
+  return {
+    readAt: o.readAt,
+    chats: sound<RunLog['chats'][string]>(o.chats, (c) => typeof c?.running === 'boolean' && typeof c.at === 'number' && typeof c.start === 'number'),
+    good: sound<number>(o.good, (s) => typeof s === 'number'),
+    workspaces: Array.isArray(o.workspaces) ? o.workspaces.filter((w) => typeof w === 'string') : []
+  }
+}
+
+const leadRuns = (a: Pick<RawAgent, 'state' | 'mainAgent'>) => (a.mainAgent?.state ?? a.state ?? 'done') !== 'done'
+const leadSince = (a: Pick<RawAgent, 'mainAgent' | 'stateStartedAt'>) => a.mainAgent?.stateStartedAt ?? a.stateStartedAt ?? 0
+/** Orca's "working since" can be a resume after a wait, so it counts as the start only this soon after the chat was seen not running. */
+const SEEN_START_MS = 60_000
+const KEEP_RUNNING_MS = 7 * 86_400_000
+
+function note(log: RunLog, workspace: string | null | undefined, a: Pick<RawAgent, 'paneKey' | 'state' | 'mainAgent' | 'stateStartedAt'>): void {
+  const was = log.chats[a.paneKey]
+  const running = leadRuns(a)
+  const at = leadSince(a)
+  // Older news than an event already brought, or no change.
+  if (was && (at < was.at || (at === was.at && running === was.running))) return
+  let start = was?.start ?? 0
+  if (!was?.running) {
+    // A known chat was not running at `idleAt`, so this run started after that. One the last reading did not list was not seen idle.
+    const idleAt = log.readAt && Math.max(was?.at ?? 0, log.readAt)
+    const seen = running && at > idleAt && at - idleAt <= SEEN_START_MS && (was || (workspace && log.workspaces.includes(workspace)))
+    start = idleAt && seen ? at : was ? idleAt : 0
+  }
+  log.chats[a.paneKey] = { running, at, start }
+  if (workspace && !running && a.mainAgent?.outcome === 'success' && start > (log.good[workspace] ?? 0)) log.good[workspace] = start
+}
+
+const copyLog = (l: RunLog): RunLog => ({ ...l, chats: { ...l.chats }, good: { ...l.good } })
+
+/** Drops what a clock that ran fast left behind: a start in the future would hide failures until real time passed it. */
+function dropFuture(log: RunLog, now: number): void {
+  for (const [key, c] of Object.entries(log.chats)) {
+    if (c.at > now) delete log.chats[key]
+    else if (c.start > now) log.chats[key] = { ...c, start: 0 }
+  }
+  for (const [id, start] of Object.entries(log.good)) if (start > now) delete log.good[id]
+}
+
+/** The log after a `worktree ps` reading asked for at `readAt` and answered by `now`. */
+export function seeReading(prev: RunLog, worktrees: RawWorktree[], readAt: number, now = readAt): RunLog {
+  // Asked for before the last one: the clock was put back, so no time noted before can be trusted.
+  const log = prev.readAt > readAt ? emptyRunLog() : copyLog(prev)
+  dropFuture(log, now)
+  const seen = new Set<string>()
+  for (const w of worktrees) {
+    for (const a of w.agents ?? []) {
+      seen.add(a.paneKey)
+      note(log, w.worktreeId, a)
+    }
+  }
+  // Closed chats go; one that vanished mid-run stays a while, so coming back does not look like a new start.
+  for (const [key, c] of Object.entries(log.chats)) {
+    if (!seen.has(key) && c.at < readAt && (!c.running || readAt - c.at > KEEP_RUNNING_MS)) delete log.chats[key]
+  }
+  log.workspaces = worktrees.map((w) => w.worktreeId)
+  for (const id of Object.keys(log.good)) if (!log.workspaces.includes(id)) delete log.good[id]
+  // Orca's own times can still be in the future.
+  dropFuture(log, now)
+  log.readAt = readAt
+  return log
+}
+
+/** The log after one `agent.status.changed`: catches a turn that ends and the next that starts between two readings. */
+export function seeEvent(prev: RunLog, e: { paneKey: string; workspaceId?: string | null; state?: string; receivedAt: number; mainAgent?: { state: string; outcome?: string; stateStartedAt: number } }): RunLog {
+  const log = copyLog(prev)
+  note(log, e.workspaceId, { paneKey: e.paneKey, state: e.state, mainAgent: e.mainAgent, stateStartedAt: e.receivedAt })
+  return log
+}
+
+/** Whether a failed chat's workspace has a newer real run: one that started after the failure and ended well or is running now. */
+function cleared(w: RawWorktree, a: RawAgent, log: RunLog): boolean {
+  const failedAt = leadSince(a)
+  return failedAt > 0 && ((log.good[w.worktreeId] ?? 0) > failedAt || (w.agents ?? []).some((b) => b !== a && leadRuns(b) && (log.chats[b.paneKey]?.start ?? 0) > failedAt))
+}
+
+/** A time as the panel writes it: '22 Dec, 21:45'. */
+export const clock = (at: number) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
+/** Agents that still have a terminal or chat to go to, grouped by product. With `log`, only a workspace's last real run shows as errored; without, every failed chat does. */
+export function buildOffice(worktrees: RawWorktree[], products: Map<string, string>, log?: RunLog): Group<AgentRow>[] {
   const rows: (AgentRow & { product: string })[] = []
   for (const w of worktrees) {
     for (const a of w.agents ?? []) {
       // No address means a finished session Orca only remembers: nothing to focus, nothing to watch.
       if (!a.address) continue
-      const state = agentState(a)
+      const own = agentState(a)
+      const failedAt = log && own === 'errored' && cleared(w, a, log) ? leadSince(a) : undefined
+      const state = failedAt ? 'idle' : own
       rows.push({
         key: a.paneKey,
         product: (w.repoId && products.get(w.repoId)) || w.repo || OTHER,
@@ -204,7 +319,8 @@ export function buildOffice(worktrees: RawWorktree[], products: Map<string, stri
         since: a.stateStartedAt ?? 0,
         detail: state === 'waiting' && a.toolName ? `Wants to use ${a.toolName}` : firstLine(a.lastAssistantMessage),
         worktreeId: w.worktreeId,
-        address: a.address
+        address: a.address,
+        ...(failedAt ? { failedAt } : {})
       })
     }
   }
@@ -454,15 +570,15 @@ export function fromFullInbox(m: RawFullMessage): RawMessage {
 export const FLOW_RECENT_MS = 15 * 60_000
 const ACTIVE_TASK = new Set(['in progress', 'in_progress', 'dispatched', 'blocked', 'running'])
 
-/** What a collapsed group still shows: rows that are running, waiting on you or failing. */
+/** What a collapsed group still shows: rows that are running, waiting on you or failing, and cleared failures. */
 export const running = {
-  agent: (a: Pick<AgentRow, 'state'>) => a.state !== 'idle',
+  agent: (a: Pick<AgentRow, 'state' | 'failedAt'>) => a.state !== 'idle' || !!a.failedAt,
   task: (t: Pick<TaskRow, 'status'>) => ACTIVE_TASK.has(t.status.toLowerCase()),
   pr: (p: Pick<PrRow, 'checks' | 'review'>) => p.checks === 'pending' || p.checks === 'fail' || p.review === 'changes',
   run: (r: ShipRow['latestRun']) => !!r && r.result !== 'pass',
   site: (r: { state: string }) => r.state !== 'up',
   flow: (f: Pick<FlowRow, 'waiting' | 'at'>, now: number) => f.waiting || (f.at > 0 && now - f.at < FLOW_RECENT_MS),
-  worker: (w: { state: string }) => w.state === 'waiting' || w.state === 'errored',
+  worker: (w: { state: string; failedAt?: number }) => w.state === 'waiting' || w.state === 'errored' || !!w.failedAt,
   // buildOverview says 'Nothing open' when a bot has nothing in progress and nothing waiting on you.
   doing: (b: { doing: string }) => !!b.doing && b.doing !== 'Nothing open'
 }
@@ -500,11 +616,13 @@ export function buildShipRow(
   runs: RawWorkflowRun[] | null,
   error: string | null
 ): ShipRow {
-  const run = runs?.[0]
+  // A skipped or cancelled run says nothing about the code: the last real one does.
+  const run = runs?.find((r) => r.status !== 'completed' || !['skipped', 'cancelled'].includes(r.conclusion ?? ''))
   return {
     product,
     repo,
     error,
+    ...(runs?.length && !run ? { noneRan: runs.length } : {}),
     prs: (prs ?? []).map((p) => ({
       number: p.number,
       title: p.title,
@@ -525,7 +643,8 @@ export function buildShipRow(
 }
 
 // ---- Stuck-agent alarm ----
-export type Alarm = { key: string; text: string }
+/** `quiet`: a failure a newer run has cleared, never announced; its key only stays remembered if it was. */
+export type Alarm = { key: string; text: string; quiet?: boolean }
 
 /** Every agent that is stuck right now; `key` names the event so it is announced once. */
 export function stuckAlarms(office: Group<AgentRow>[], now: number, thresholdMinutes: number): Alarm[] {
@@ -535,7 +654,8 @@ export function stuckAlarms(office: Group<AgentRow>[], now: number, thresholdMin
     for (const a of g.items) {
       const long = a.since > 0 && now - a.since >= limit
       const label = `${a.title} (${g.product})`
-      if (a.state === 'errored') out.push({ key: `${a.key}:errored:${a.since}`, text: `${label} errored` })
+      // A cleared failure keeps its key: not announced, now or again, nor as idle.
+      if (a.state === 'errored' || a.failedAt) out.push({ key: `${a.key}:errored:${a.since}`, text: `${label} errored`, ...(a.failedAt ? { quiet: true } : {}) })
       else if (a.state === 'waiting' && long) out.push({ key: `${a.key}:waiting:${a.since}`, text: `${label} is waiting on you` })
       else if (a.state === 'idle' && long) out.push({ key: `${a.key}:idle:${a.since}`, text: `${label} is idle` })
     }
@@ -546,7 +666,7 @@ export function stuckAlarms(office: Group<AgentRow>[], now: number, thresholdMin
 /** Alarms not announced before, and the keys to remember (only current ones, so storage stays small). */
 export function freshAlarms(current: Alarm[], seen: readonly string[]): { fresh: Alarm[]; remember: string[] } {
   const known = new Set(seen)
-  return { fresh: current.filter((a) => !known.has(a.key)), remember: current.map((a) => a.key) }
+  return { fresh: current.filter((a) => !a.quiet && !known.has(a.key)), remember: current.filter((a) => !a.quiet || known.has(a.key)).map((a) => a.key) }
 }
 
 export function alarmNotice(fresh: Alarm[]): { title: string; body: string } | null {

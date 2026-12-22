@@ -58,14 +58,16 @@ and Right move between the tabs, Up and Down between the rows and group headers.
   *Open work*: every bot's other open items (in progress, planned), grouped by product, plus
   orchestration tasks that no bot item already tracks.
 - **Office**: every agent that still has a terminal or chat, grouped by product, as *working*,
-  *waiting on you*, *idle* or *errored*, with how long it has been so. Click to go to it.
+  *waiting on you*, *idle* or *errored*, with how long it has been so. Click to go to it. What counts
+  as errored is your choice: see [Which failures show as errored](#which-failures-show-as-errored).
 - **Flows**: the last 40 messages between bots, coordinators and workers, newest first, grouped by
   the product their task or Dispatch works in (else *Other*). Each row: from → to, the message type
   (question, status, worker_done, escalation…), its subject and only the first line of the body, cut
   short. An unanswered question or escalation is marked *Waiting on you*. Click to go to the worker's
   workspace when Orca knows it.
 - **Ship**: per product, open pull requests with their checks state and review state, plus the
-  latest GitHub Actions run (passed / failed / running). At the top, when *Sites to ping* is set,
+  latest real GitHub Actions run (passed / failed / running): skipped and cancelled runs are passed
+  over, up to 30 back; when none of those really ran, the row says so. At the top, when *Sites to ping* is set,
   a **Sites** group: each site as *up* (2xx/3xx), *degraded* (4xx, or slower than 2 s) or *down*
   (5xx, timeout, DNS or connection error), with its response time and since when it has been so.
   A site written as `Product:Name=url` whose product is an Orca project shows in that product's
@@ -80,7 +82,7 @@ and Right move between the tabs, Up and Down between the rows and group headers.
 - **Collapsed by default, showing what runs** (0.6.0): every group starts collapsed unless you
   opened it before. Under its header a collapsed group still lists its running rows, and says
   *+N more* when expanding would show more:
-  - *Office*: agents working, waiting on you or errored (idle ones hidden).
+  - *Office*: agents working, waiting on you or errored, and *Idle, last run failed* (other idle ones hidden).
   - *Queue* (Open work): items in progress, dispatched or blocked (planned ones hidden).
   - *Ship*: pull requests whose checks run or fail, or with changes asked; sites down or degraded;
     the latest Actions run when it is running or failed.
@@ -140,6 +142,33 @@ and Right move between the tabs, Up and Down between the rows and group headers.
   Already-announced events are remembered in plugin storage.
 - **Status bar**: `Control Room · N to decide`.
 
+### Which failures show as errored
+
+Two buttons in the header, in the sidebar and on the full page (0.13.0), choose what sets the *errored* status. The
+choice applies everywhere a status shows (keys, totals, Office, Overview, alarms), in every open
+panel at once, and is remembered across restarts in the plugin's storage.
+
+- **Last real run** (the default): a chat whose last run failed is errored until a newer real run in
+  the **same Orca workspace** clears it (a bot's chats share one workspace). The newer run must have
+  **started after the failure**, and have ended well or be running now (a run waiting on you is still
+  running). Another failed or cancelled run never clears it. A cleared chat turns grey, *Idle, last run
+  failed*, with the time of the failure. It is not counted as errored, but it stays listed: it never
+  folds into the idle agents, and its project never hides as inactive.
+- **Every failed chat**: each chat whose own last run failed is errored, whatever ran beside it since.
+  This is how it worked until 0.12.1.
+
+Under both, a chat's own next run replaces its status, and a chat still working through its child
+workers is *working* even if its main turn failed. Skipped automation runs start no chat, so they
+change nothing.
+
+Orca says when a finished run ended, but not when it started. So the plugin notes starts itself, from
+agent status events and its readings, and keeps them in its storage. When it did not see a run start
+after the failure (it was already going when the plugin first ran, or its chat was missing from a
+reading, say), the failure **stays red** until the next run. A start later than now, left by a clock
+that ran fast, is dropped.
+
+A failure is announced once, while it is red. One already cleared is not.
+
 ## Where the data comes from
 
 Only a fixed allow-list of commands, run with argument arrays (never a shell), see
@@ -162,7 +191,7 @@ Only a fixed allow-list of commands, run with argument arrays (never a shell), s
 A bot item's product comes from what it links: a pull request's workspace or repo, or a Dispatch's
 workspace. An item that links nothing takes the product the bot's other items work in.
 | `gh pr list -R <repo> --state open --json …` | pull requests, checks, reviews |
-| `gh run list -R <repo> --limit 1 --json …` | latest Actions run |
+| `gh run list -R <repo> --limit 30 --json …` | latest Actions run that was not skipped or cancelled |
 
 GitHub data comes only through your locally installed and signed-in `gh`. The plugin holds no
 tokens.
@@ -201,10 +230,10 @@ in its view; the rest of the panel keeps working.
 | --- | --- |
 | `trusted-worker` | a Node worker runs the `orca` and `gh` commands above: reads, plus `gate-resolve` after you confirm (no extra Orca capability is needed for it); and on **Open full page** writes `.control-room/dashboard.crdeck` in the workspace you are in |
 | `workspace:read` | hear workspace created/removed events to refresh early; find the workspace you are in and its folder for **Open full page** |
-| `agent:read` | hear agent status changes to refresh early |
+| `agent:read` | hear agent status changes to refresh early and to note when runs start |
 | `workspace:write` | **only** `terminal.focus` and `workspace.open`, so a click can take you to an agent, and `editor.open` for the Dashboard tab. Nothing renames, hides or runs commands |
 | `notifications:show` | the stuck-agent alarm and site down / back notifications |
-| `storage:own` | remember which alarms were already shown, and the panel's view, tab and open groups |
+| `storage:own` | remember which alarms were already shown, the panel's view, tab and open groups, the status choice, and when runs started |
 | `settings:own` | read the seven settings below |
 
 ## Settings

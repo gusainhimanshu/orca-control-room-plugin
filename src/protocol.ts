@@ -1,5 +1,5 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
-import type { AgentRow, FlowRow, Group, NeedRow, ShipRow, TaskRow } from './model'
+import type { AgentRow, FlowRow, Group, NeedRow, ShipRow, StatusRule, TaskRow } from './model'
 import type { OverviewBot } from './overview'
 import type { SiteRow } from './sites'
 
@@ -33,6 +33,8 @@ export type Snapshot = {
   lastActive: Record<string, number>
   /** The "Active within (days)" setting: the Dashboard hides projects quiet for longer. 0 shows every project. */
   activeDays: number
+  /** The status button: which failures show as errored. */
+  statusRule: StatusRule
   errors: SourceErrors
 }
 
@@ -52,6 +54,7 @@ export const emptySnapshot = (): Snapshot => ({
   allowAnswer: false,
   lastActive: {},
   activeDays: 0,
+  statusRule: 'last',
   errors: {}
 })
 
@@ -65,6 +68,8 @@ declare module 'orca' {
     'snapshot.get': { output: Snapshot }
     /** Navigation only: focus an agent's terminal, else show its workspace. */
     'navigate': { input: { worktreeId: string; address?: string | null }; output: { ok: boolean } }
+    /** The status button: remembered by the worker, then posted to every open panel. */
+    'status.rule': { input: { rule: StatusRule }; output: { ok: boolean } }
     /** Open the Dashboard as a tab of the focused workspace: writes its one .crdeck file there. */
     'dashboard.open': { output: { ok: boolean; error?: string } }
     /** The one write: resolve a decision gate the owner confirmed in the panel. */
