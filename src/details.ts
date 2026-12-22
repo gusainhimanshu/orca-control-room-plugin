@@ -124,7 +124,7 @@ function flows(env: Env, st: DetailsState, changed: () => void): string {
   )
 }
 
-const runText = ({ latestRun: run, noneRan: n }: ShipRow) => (!run ? (!n ? 'No runs' : n === 1 ? 'The only run did not really run' : `None of the last ${n} runs really ran`) : `${run.name} ${run.result === 'pass' ? 'passed' : run.result === 'fail' ? 'failed' : 'running'}`)
+const runText = ({ latestRun: run, noneRan: n }: ShipRow) => (!run ? (!n ? 'No runs' : n === 1 ? 'The only run did not really run' : `None of the last ${n} runs really ran`) : `${run.name} ${run.result === 'pass' ? 'passed' : run.result === 'fail' ? 'failed' : run.result === 'cleared' ? 'cleared' : 'running'}`)
 const siteAlert = (rows: SiteRow[]): Alert => {
   const n = (x: string) => rows.filter((r) => r.state === x).length
   return worst(n('down') ? { tone: 'danger', text: `${n('down')} down` } : null, n('degraded') ? { tone: 'warning', text: `${n('degraded')} degraded` } : null)

@@ -3,6 +3,13 @@ import { assert, test } from 'orca/testing'
 import {
   lastActivity,
   alarmNotice,
+  asCleared,
+  chatFailures,
+  dropOld,
+  shipFailures,
+  UNDO_MS,
+  undoable,
+  withCleared,
   asRunLog,
   buildFlows,
   buildOffice,
@@ -519,4 +526,96 @@ test('a failure already cleared is never announced; if it turns red later it is'
   // Announced while red, then cleared, then red again: once is enough.
   const heard = freshAlarms(grey, [key])
   assert.deepEqual([heard.fresh, freshAlarms(red, heard.remember).fresh], [[], []])
+})
+
+// ---- Clear failures ----
+const bad = (key: string, at: number, updatedAt: number | undefined = at): RawAgent => ({ ...chat(key, 'done', at, 'failure'), updatedAt })
+const officeRow = (a: RawAgent, cleared: Record<string, number>, log?: RunLog) => buildOffice(ws(a), new Map(), log, cleared)[0].items[0]
+const mark = (ids: (string | undefined)[], at = T) => Object.fromEntries(ids.map((id) => [id!, at]))
+
+test('a cleared chat failure is plainly idle under both rules; a new failure in the same chat is red and announced', () => {
+  const id = officeRow(bad('old', T), {}).failure
+  const cleared = mark([id])
+  for (const log of [undefined, emptyRunLog()]) {
+    const row = officeRow(bad('old', T), cleared, log)
+    assert.deepEqual([row.state, row.failedAt, row.failure], ['idle', undefined, undefined])
+    assert.equal(running.agent(row), false, 'no failure mark keeps it listed on its own')
+    // Neither announced as errored, nor as idle later.
+    const alarms = freshAlarms(stuckAlarms(buildOffice(ws(bad('old', T)), new Map(), log, cleared), T + 60 * MIN, 15), [])
+    assert.deepEqual(alarms.fresh, [])
+    const again = buildOffice(ws(bad('old', T + MIN)), new Map(), log, cleared)
+    assert.equal(again[0].items[0].state, 'errored')
+    assert.deepEqual(freshAlarms(stuckAlarms(again, T + MIN, 15), alarms.remember).fresh.map((a) => a.key), [`old:errored:${T + MIN}`])
+  }
+  // Orca can keep the "since" of the last failure when it missed the turn's start: its last update still differs.
+  assert.equal(officeRow(bad('old', T, T + MIN), cleared).state, 'errored')
+})
+
+test('a grey "last run failed" row clears too, and a failure that cannot be told apart is never clearable', () => {
+  const agents = [bad('old', T), chat('b', 'working', T + MIN - 1)]
+  const log = seeReading(seeReading(emptyRunLog(), ws(bad('old', T), idleB), T + 1), ws(...agents), T + MIN)
+  const grey = buildOffice(ws(...agents), new Map(), log)[0].items.find((a) => a.key === 'old')!
+  assert.ok(grey.failedAt && grey.failure)
+  assert.equal(buildOffice(ws(...agents), new Map(), log, mark([grey.failure]))[0].items.find((a) => a.key === 'old')!.failedAt, undefined)
+  assert.equal(officeRow(failed, {}).failure, undefined, 'no last update')
+  assert.equal(officeRow({ ...bad('old', 0), updatedAt: T }, {}).failure, undefined, 'no time')
+})
+
+const ciRun = (databaseId: number | undefined, attempt: number | undefined, conclusion: string | undefined = 'failure', status = 'completed') => ({ databaseId, attempt, status, conclusion, workflowName: 'CI' })
+const check = (job: number, conclusion = 'FAILURE', completedAt = '2026-01-01T00:00:00Z') => ({ name: 'build', workflowName: 'CI', status: 'COMPLETED', conclusion, detailsUrl: `https://ci.example.com/job/${job}`, completedAt })
+const pull = (...statusCheckRollup: object[]) => [{ number: 7, title: 'Add', url: 'u', statusCheckRollup }]
+
+test('a cleared CI run is not failed; a re-run of it that fails again, or a newer failed run, is', () => {
+  const row = (...runs: ReturnType<typeof ciRun>[]) => buildShipRow('A', 'a/b', [], runs, null)
+  const cleared = mark([row(ciRun(1, 1)).latestRun?.failure])
+  const result = (...runs: ReturnType<typeof ciRun>[]) => withCleared(row(...runs), cleared).latestRun?.result
+  assert.equal(result(ciRun(1, 1)), 'cleared')
+  assert.equal(running.run(withCleared(row(ciRun(1, 1)), cleared).latestRun), false)
+  assert.equal(result(ciRun(1, 2)), 'fail')
+  assert.equal(result(ciRun(2, 1), ciRun(1, 1)), 'fail')
+  assert.equal(result(ciRun(1, 2, undefined, 'in_progress')), 'running')
+  assert.equal(result(ciRun(1, 2, 'success')), 'pass')
+  assert.equal(row(ciRun(1, undefined)).latestRun?.failure, undefined)
+  assert.equal(row(ciRun(undefined, 1)).latestRun?.failure, undefined)
+})
+
+test('cleared pull request checks: any other failed check, or the same one failing again, is red', () => {
+  const row = (...checks: object[]) => buildShipRow('A', 'a/b', pull(...checks), [], null)
+  const cleared = mark(row(check(1)).prs[0].failures!)
+  const state = (...checks: object[]) => withCleared(row(...checks), cleared).prs[0].checks
+  assert.equal(state(check(1), check(5, 'SUCCESS')), 'cleared')
+  assert.equal(state(check(2)), 'fail')
+  assert.equal(state(check(1), check(2)), 'fail')
+  assert.equal(state(check(1, 'FAILURE', '2026-01-02T00:00:00Z')), 'fail')
+  // GitHub prints year 1 for "no time": that check cannot be told apart, so its pull request is not clearable.
+  assert.equal(row(check(1), check(2, 'FAILURE', '0001-01-01T00:00:00Z')).prs[0].failures, undefined)
+  // A commit status has a context and a start instead.
+  assert.equal(row({ context: 'lint', state: 'FAILURE', startedAt: '2026-01-01T00:00:00Z' }).prs[0].failures?.length, 1)
+  assert.equal(row({ context: 'lint', state: 'FAILURE' }).prs[0].failures, undefined)
+})
+
+test('stored entries go once their failure is gone, or a week after nobody could look; damaged ones are skipped', () => {
+  const DAY = 86_400_000
+  const old = officeRow(bad('old', T), {}).failure!
+  const chats = (agents: RawAgent[], now: number, c = mark([old])) => Object.keys(dropOld(c, 'chat', chatFailures(ws(...agents)), now))
+  assert.deepEqual(chats([bad('old', T)], T + 90 * DAY), [old], 'still failed: still cleared, however old')
+  assert.deepEqual(chats([chat('old', 'working', T + 1)], T + 1), [])
+  assert.deepEqual(chats([bad('old', T + 1)], T + 1), [])
+  assert.deepEqual(chats([], T + 6 * DAY), [old], 'missing from a reading says nothing')
+  assert.deepEqual(chats([], T + 8 * DAY), [])
+  const run = buildShipRow('A', 'a/b', [], [ciRun(1, 1)], null).latestRun!.failure!
+  const c = mark([old, run])
+  // A newer run may be cancelled, which makes the old one the last real run again.
+  assert.deepEqual(Object.keys(dropOld(c, 'ci', shipFailures('a/b', [], [ciRun(2, 1, undefined, 'in_progress'), ciRun(1, 1)]), T)), [old, run])
+  assert.deepEqual(Object.keys(dropOld(c, 'ci', shipFailures('a/b', [], [ciRun(2, 1, 'success')]), T)), [old])
+  assert.deepEqual(Object.keys(dropOld(c, 'ci', shipFailures('c/d', [], []), T)), [old, run], 'another repo')
+  assert.deepEqual(asCleared({ [old]: T, [run]: 'x', 'chat|b|1|1': null, nonsense: T, 'ci|a/b|run|2|1': -1 }), { [old]: T })
+  for (const v of [null, 'x', 3, [T]]) assert.deepEqual(asCleared(v), {})
+})
+
+test('undo offers the last clearing only, for a while', () => {
+  const c = { 'chat|a|1|1': T, 'chat|b|1|1': T + 5, 'ci|a/b|run|1|1': T + 5 }
+  assert.deepEqual(undoable(c, T + 6), ['chat|b|1|1', 'ci|a/b|run|1|1'])
+  assert.deepEqual(undoable(c, T + 5 + UNDO_MS), [])
+  assert.deepEqual(undoable({}, T), [])
 })

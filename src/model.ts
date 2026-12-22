@@ -8,6 +8,7 @@ export type RawAgent = {
   state?: string
   agentType?: string
   stateStartedAt?: number
+  updatedAt?: number
   conversationName?: string | null
   taskTitle?: string | null
   displayName?: string | null
@@ -71,7 +72,7 @@ export type RawItem = {
 /** One row of `orca bot chats --bot <name> --json`. */
 export type RawChat = { id: string; title?: string; home?: boolean }
 export type BotItems = { bot: string; items: RawItem[] }
-export type RawCheck = { status?: string; conclusion?: string; state?: string }
+export type RawCheck = { status?: string; conclusion?: string; state?: string; name?: string; workflowName?: string; detailsUrl?: string; completedAt?: string; context?: string; startedAt?: string }
 export type RawPr = {
   number: number
   title: string
@@ -80,7 +81,7 @@ export type RawPr = {
   reviewDecision?: string | null
   statusCheckRollup?: RawCheck[] | null
 }
-export type RawWorkflowRun = { status?: string; conclusion?: string; name?: string; workflowName?: string; url?: string; createdAt?: string }
+export type RawWorkflowRun = { databaseId?: number; attempt?: number; status?: string; conclusion?: string; name?: string; workflowName?: string; url?: string; createdAt?: string }
 
 // ---- View model ----
 export type AgentState = 'working' | 'waiting' | 'idle' | 'errored'
@@ -96,6 +97,10 @@ export type AgentRow = {
   address: string
   /** Its last run failed at this time (ms), but a newer real run in its workspace cleared that: idle, and always listed. */
   failedAt?: number
+  /** The failure it shows, red or grey, as an id "Clear failures" can take. Absent when it cannot be told apart from a later one. */
+  failure?: string
+  /** Its last run failed and the owner cleared that. */
+  cleared?: boolean
 }
 export type Group<T> = { product: string; items: T[] }
 export type Decision = { prompt: string; options: string[] }
@@ -133,14 +138,15 @@ export type FlowRow = {
   worktreeId: string | null
   address: string | null
 }
-export type Checks = 'pass' | 'fail' | 'pending' | 'none'
+/** `cleared`: failed, and the owner cleared that failure. */
+export type Checks = 'pass' | 'fail' | 'pending' | 'none' | 'cleared'
 export type Review = 'approved' | 'changes' | 'required' | 'none'
-export type PrRow = { number: number; title: string; url: string; draft: boolean; checks: Checks; review: Review }
+export type PrRow = { number: number; title: string; url: string; draft: boolean; checks: Checks; review: Review; /** Every failed check's id; absent when one cannot be told apart. */ failures?: string[] }
 export type ShipRow = {
   product: string
   repo: string
   prs: PrRow[]
-  latestRun: { name: string; result: 'pass' | 'fail' | 'running'; url: string; at: number } | null
+  latestRun: { name: string; result: 'pass' | 'fail' | 'running' | 'cleared'; url: string; at: number; failure?: string } | null
   /** How many recent runs were read when every one was skipped or cancelled. */
   noneRan?: number
   error: string | null
@@ -291,24 +297,87 @@ export function seeEvent(prev: RunLog, e: { paneKey: string; workspaceId?: strin
 }
 
 /** Whether a failed chat's workspace has a newer real run: one that started after the failure and ended well or is running now. */
-function cleared(w: RawWorktree, a: RawAgent, log: RunLog): boolean {
+function ranSince(w: RawWorktree, a: RawAgent, log: RunLog): boolean {
   const failedAt = leadSince(a)
   return failedAt > 0 && ((log.good[w.worktreeId] ?? 0) > failedAt || (w.agents ?? []).some((b) => b !== a && leadRuns(b) && (log.chats[b.paneKey]?.start ?? 0) > failedAt))
+}
+
+// ---- Clear failures ----
+/**
+ * The failures the owner cleared, by id, and when. An id names one failure, never a chat or project:
+ * 'chat|<pane>|<failed at>|<last update>', 'ci|<repo>|run|<id>|<attempt>' or 'ci|<repo>|pr|...' for one check.
+ */
+export type Cleared = Record<string, number>
+export const asCleared = (v: unknown): Cleared =>
+  v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([id, at]) => /^(chat|ci)\|/.test(id) && typeof at === 'number' && at > 0)) : {}
+
+/** Orca can keep the time of the last failure when it missed the start of a turn, so the last update is part of the id. */
+const chatFailure = (a: RawAgent) => (a.mainAgent?.outcome === 'failure' && leadSince(a) && a.updatedAt ? `chat|${a.paneKey}|${leadSince(a)}|${a.updatedAt}` : undefined)
+const failedRun = (r: RawWorkflowRun) => r.status === 'completed' && !['success', 'skipped', 'cancelled'].includes(r.conclusion ?? '')
+/** A re-run keeps its id and counts its attempts up. */
+const runFailure = (repo: string, r: RawWorkflowRun) => (failedRun(r) && r.databaseId && r.attempt ? `ci|${repo}|run|${r.databaseId}|${r.attempt}` : undefined)
+/** Each failed check of a pull request: a check run by its job and finish, a commit status by its context and time. */
+const checkFailures = (repo: string, p: RawPr) =>
+  (p.statusCheckRollup ?? []).filter(failedCheck).map((c) => {
+    const [what, when] = c.context ? [c.context, c.startedAt] : [c.detailsUrl, c.completedAt]
+    return what && Date.parse(when ?? '') > 0 ? `ci|${repo}|pr|${p.number}|${c.workflowName ?? ''}|${c.name ?? ''}|${what}|${when}` : undefined
+  })
+
+/** What one reading says about failures: those there now, and whose ('chat|<pane>|', 'ci|<repo>|') it covered. */
+export type Failures = { now: string[]; covered: string[] }
+const known = (ids: (string | undefined)[]) => ids.filter((id): id is string => !!id)
+export const chatFailures = (worktrees: RawWorktree[]): Failures => {
+  const agents = worktrees.flatMap((w) => w.agents ?? [])
+  return { now: known(agents.map(chatFailure)), covered: agents.map((a) => `chat|${a.paneKey}|`) }
+}
+export const shipFailures = (repo: string, prs: RawPr[], runs: RawWorkflowRun[]): Failures => ({
+  now: known([...runs.map((r) => runFailure(repo, r)), ...prs.flatMap((p) => checkFailures(repo, p))]),
+  covered: [`ci|${repo}|`]
+})
+
+const KEEP_CLEARED_MS = 7 * 86_400_000
+/** Without the entries whose failure is gone; one nobody can look up (a closed chat, a repo no longer read) goes after a week. */
+export function dropOld(cleared: Cleared, kind: 'chat' | 'ci', f: Failures, now: number): Cleared {
+  const there = new Set(f.now)
+  const covered = new Set(f.covered)
+  return Object.fromEntries(
+    Object.entries(cleared).filter(([id, at]) => !id.startsWith(`${kind}|`) || there.has(id) || (!covered.has(`${id.split('|', 2).join('|')}|`) && now - at < KEEP_CLEARED_MS))
+  )
+}
+
+/** How long Undo is offered. */
+export const UNDO_MS = 10 * 60_000
+/** The last clearing's ids while Undo is offered, else none. */
+export function undoable(cleared: Cleared, now: number): string[] {
+  const last = Math.max(0, ...Object.values(cleared))
+  return now - last < UNDO_MS ? Object.keys(cleared).filter((id) => cleared[id] === last) : []
+}
+
+/** A Ship row with its cleared failures shown as such. A pull request needs every failed check cleared. */
+export function withCleared(r: ShipRow, cleared: Cleared): ShipRow {
+  const run = r.latestRun
+  return {
+    ...r,
+    latestRun: run?.failure && run.failure in cleared ? { ...run, result: 'cleared', failure: undefined } : run,
+    prs: r.prs.map((p) => (p.failures?.every((id) => id in cleared) ? { ...p, checks: 'cleared', failures: undefined } : p))
+  }
 }
 
 /** A time as the panel writes it: '22 Dec, 21:45'. */
 export const clock = (at: number) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
 /** Agents that still have a terminal or chat to go to, grouped by product. With `log`, only a workspace's last real run shows as errored; without, every failed chat does. */
-export function buildOffice(worktrees: RawWorktree[], products: Map<string, string>, log?: RunLog): Group<AgentRow>[] {
+export function buildOffice(worktrees: RawWorktree[], products: Map<string, string>, log?: RunLog, cleared: Cleared = {}): Group<AgentRow>[] {
   const rows: (AgentRow & { product: string })[] = []
   for (const w of worktrees) {
     for (const a of w.agents ?? []) {
       // No address means a finished session Orca only remembers: nothing to focus, nothing to watch.
       if (!a.address) continue
       const own = agentState(a)
-      const failedAt = log && own === 'errored' && cleared(w, a, log) ? leadSince(a) : undefined
-      const state = failedAt ? 'idle' : own
+      const failure = own === 'errored' ? chatFailure(a) : undefined
+      const isCleared = !!failure && failure in cleared
+      const failedAt = log && own === 'errored' && !isCleared && ranSince(w, a, log) ? leadSince(a) : undefined
+      const state = failedAt || isCleared ? 'idle' : own
       rows.push({
         key: a.paneKey,
         product: (w.repoId && products.get(w.repoId)) || w.repo || OTHER,
@@ -320,7 +389,8 @@ export function buildOffice(worktrees: RawWorktree[], products: Map<string, stri
         detail: state === 'waiting' && a.toolName ? `Wants to use ${a.toolName}` : firstLine(a.lastAssistantMessage),
         worktreeId: w.worktreeId,
         address: a.address,
-        ...(failedAt ? { failedAt } : {})
+        ...(failedAt ? { failedAt } : {}),
+        ...(isCleared ? { cleared: true } : failure ? { failure } : {})
       })
     }
   }
@@ -575,7 +645,7 @@ export const running = {
   agent: (a: Pick<AgentRow, 'state' | 'failedAt'>) => a.state !== 'idle' || !!a.failedAt,
   task: (t: Pick<TaskRow, 'status'>) => ACTIVE_TASK.has(t.status.toLowerCase()),
   pr: (p: Pick<PrRow, 'checks' | 'review'>) => p.checks === 'pending' || p.checks === 'fail' || p.review === 'changes',
-  run: (r: ShipRow['latestRun']) => !!r && r.result !== 'pass',
+  run: (r: ShipRow['latestRun']) => r?.result === 'fail' || r?.result === 'running',
   site: (r: { state: string }) => r.state !== 'up',
   flow: (f: Pick<FlowRow, 'waiting' | 'at'>, now: number) => f.waiting || (f.at > 0 && now - f.at < FLOW_RECENT_MS),
   worker: (w: { state: string; failedAt?: number }) => w.state === 'waiting' || w.state === 'errored' || !!w.failedAt,
@@ -585,11 +655,13 @@ export const running = {
 
 const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR'])
 
+const failedCheck = (c: RawCheck) => FAILED.has((c.conclusion ?? c.state ?? '').toUpperCase())
+
 export function checksState(rollup: RawCheck[] | null | undefined): Checks {
   if (!rollup?.length) return 'none'
   let pending = false
   for (const c of rollup) {
-    if (FAILED.has((c.conclusion ?? c.state ?? '').toUpperCase())) return 'fail'
+    if (failedCheck(c)) return 'fail'
     const done = c.status ? c.status.toUpperCase() === 'COMPLETED' : !['PENDING', 'EXPECTED'].includes((c.state ?? '').toUpperCase())
     if (!done) pending = true
   }
@@ -616,6 +688,14 @@ export function buildShipRow(
   runs: RawWorkflowRun[] | null,
   error: string | null
 ): ShipRow {
+  const failure = (r: RawWorkflowRun) => {
+    const id = runFailure(repo, r)
+    return id ? { failure: id } : {}
+  }
+  const failures = (p: RawPr) => {
+    const ids = checkFailures(repo, p)
+    return ids.length && ids.every((id) => id) ? { failures: known(ids) } : {}
+  }
   // A skipped or cancelled run says nothing about the code: the last real one does.
   const run = runs?.find((r) => r.status !== 'completed' || !['skipped', 'cancelled'].includes(r.conclusion ?? ''))
   return {
@@ -629,21 +709,23 @@ export function buildShipRow(
       url: p.url,
       draft: !!p.isDraft,
       checks: checksState(p.statusCheckRollup),
-      review: reviewState(p.reviewDecision)
+      review: reviewState(p.reviewDecision),
+      ...failures(p)
     })),
     latestRun: run
       ? {
           name: run.workflowName || run.name || 'Workflow',
           result: run.status !== 'completed' ? 'running' : run.conclusion === 'success' ? 'pass' : 'fail',
           url: run.url ?? '',
-          at: run.createdAt ? Date.parse(run.createdAt) : 0
+          at: run.createdAt ? Date.parse(run.createdAt) : 0,
+          ...failure(run)
         }
       : null
   }
 }
 
 // ---- Stuck-agent alarm ----
-/** `quiet`: a failure a newer run has cleared, never announced; its key only stays remembered if it was. */
+/** `quiet`: a failure a newer run or the owner has cleared, never announced; its key only stays remembered if it was. */
 export type Alarm = { key: string; text: string; quiet?: boolean }
 
 /** Every agent that is stuck right now; `key` names the event so it is announced once. */
@@ -655,7 +737,7 @@ export function stuckAlarms(office: Group<AgentRow>[], now: number, thresholdMin
       const long = a.since > 0 && now - a.since >= limit
       const label = `${a.title} (${g.product})`
       // A cleared failure keeps its key: not announced, now or again, nor as idle.
-      if (a.state === 'errored' || a.failedAt) out.push({ key: `${a.key}:errored:${a.since}`, text: `${label} errored`, ...(a.failedAt ? { quiet: true } : {}) })
+      if (a.state === 'errored' || a.failedAt || a.cleared) out.push({ key: `${a.key}:errored:${a.since}`, text: `${label} errored`, ...(a.failedAt || a.cleared ? { quiet: true } : {}) })
       else if (a.state === 'waiting' && long) out.push({ key: `${a.key}:waiting:${a.since}`, text: `${label} is waiting on you` })
       else if (a.state === 'idle' && long) out.push({ key: `${a.key}:idle:${a.since}`, text: `${label} is idle` })
     }

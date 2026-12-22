@@ -35,6 +35,8 @@ export type Snapshot = {
   activeDays: number
   /** The status button: which failures show as errored. */
   statusRule: StatusRule
+  /** The failures the last "Clear failures" took, while Undo is offered. */
+  undo: string[]
   errors: SourceErrors
 }
 
@@ -55,6 +57,7 @@ export const emptySnapshot = (): Snapshot => ({
   lastActive: {},
   activeDays: 0,
   statusRule: 'last',
+  undo: [],
   errors: {}
 })
 
@@ -70,6 +73,8 @@ declare module 'orca' {
     'navigate': { input: { worktreeId: string; address?: string | null }; output: { ok: boolean } }
     /** The status button: remembered by the worker, then posted to every open panel. */
     'status.rule': { input: { rule: StatusRule }; output: { ok: boolean } }
+    /** Clear failures, or bring them back with `undo`: the ids the page showed. Only remembered by this plugin; nothing is deleted. */
+    'failures.clear': { input: { ids: string[]; undo: boolean }; output: { ok: boolean } }
     /** Open the Dashboard as a tab of the focused workspace: writes its one .crdeck file there. */
     'dashboard.open': { output: { ok: boolean; error?: string } }
     /** The one write: resolve a decision gate the owner confirmed in the panel. */

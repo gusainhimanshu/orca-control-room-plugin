@@ -159,3 +159,10 @@ test('layout: owner on top, then each bot, its workers and their PRs, one row ea
   assert.equal(nodes[4].nav, null)
   assert.deepEqual(layoutOverview([], []).nodes.map((n) => [n.kind, n.waiting]), [['owner', false]])
 })
+
+test('a pull request whose failed checks were cleared is not red, unless its checks are fine or running by now', () => {
+  const ship = [{ product: 'A', repo: 'acme/alpha', error: null, latestRun: null, prs: [{ number: 3, title: '', url: '', draft: false, checks: 'cleared' as const, review: 'none' as const }] }]
+  const tone = (checks: string) => prTone({ ref: 'acme/alpha#3', title: '', url: null, state: 'open', checks }, ship)
+  assert.deepEqual([tone('failure'), tone('')], [{ tone: 'neutral', word: 'checks cleared' }, { tone: 'neutral', word: 'checks cleared' }])
+  assert.equal(tone('success').tone, 'success')
+})

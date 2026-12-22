@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { headerHtml, showRule, STYLE, wireFull, wireRule } from './dashboard'
+import { headerHtml, showClear, showRule, STYLE, wireClear, wireFull, wireRule } from './dashboard'
 import { openDashboard } from './fullpage'
+import { shownFailures } from './deck'
 import type { RawAgent } from './model'
 import type { Snapshot } from './protocol'
 import activate, { deactivate, run } from './worker'
@@ -294,6 +295,115 @@ test('the worker clears a failure from what its events and readings saw, keeps t
     deactivate()
     // A fresh start sees only a chat that is working; the saved log knows since when.
     await boot().until('still cleared after a restart', (s) => s.orcaAt > 0 && oldIs('idle')(s))
+  } finally {
+    deactivate()
+  }
+})
+
+// ---- Clear failures and Undo ----
+test('Clear failures and Undo are real buttons in both views, hidden until there is something to do', () => {
+  for (const panel of [true, false]) {
+    const html = headerHtml(panel)
+    assert.match(html, /<button class="btn" id="clear" hidden title="[^"]*[Dd]eletes nothing[^"]*">/)
+    assert.match(html, /<button class="btn" id="undo" hidden/)
+    assert.ok(!/id="(clear|undo)"[^>]*tabindex/.test(html))
+  }
+})
+
+test('the button says how many, sends only what was drawn, says the result, and focus moves to Undo in its place', async () => {
+  const doc = { activeElement: null as unknown, getElementById: (id: string) => els[id] ?? null }
+  const el = () => ({ hidden: true, textContent: '', press: () => {}, focus() { doc.activeElement = this }, setAttribute() {}, addEventListener(_t: string, f: () => void) { this.press = f } })
+  const els: Record<string, ReturnType<typeof el>> = { clear: el(), undo: el(), 'full-msg': el(), 'rule-last': el() }
+  const d = doc as unknown as Document
+  const sent: unknown[] = []
+  let ok = true
+  wireClear(d, async (ids, undo) => (sent.push([ids, undo]), { ok }))
+  showClear(d, { count: 2, ids: ['a', 'b', 'c'] }, [])
+  assert.deepEqual([els.clear.hidden, els.clear.textContent, els.undo.hidden], [false, 'Clear failures · 2', true])
+  els.clear.focus()
+  // 'late' has arrived at the worker, but this page has not drawn it.
+  els.clear.press()
+  await settle()
+  assert.deepEqual(sent, [[['a', 'b', 'c'], false]])
+  assert.match(els['full-msg'].textContent, /Cleared 2 failures/)
+  showClear(d, { count: 0, ids: [] }, ['a', 'b', 'c'])
+  assert.deepEqual([els.clear.hidden, els.undo.hidden, doc.activeElement === els.undo], [true, false, true])
+  els.undo.press()
+  await settle()
+  assert.deepEqual(sent[1], [['a', 'b', 'c'], true])
+  showClear(d, { count: 2, ids: ['a', 'b', 'c'] }, [])
+  assert.ok(doc.activeElement === els.clear)
+  ok = false
+  els.clear.press()
+  await settle()
+  assert.match(els['full-msg'].textContent, /not saved/)
+})
+
+test('the worker clears a chat and a CI run it showed, on every panel, across a restart; later failures stay red; undo brings them back', async () => {
+  const disk = new Map<string, string>()
+  const t0 = Date.now() - 60_000
+  const bad = (paneKey: string, at: number): RawAgent => ({ paneKey, address: `orca_session_id:${paneKey}`, state: 'done', stateStartedAt: at, updatedAt: at, mainAgent: { state: 'done', stateStartedAt: at, outcome: 'failure' } })
+  let agents = [bad('a', t0)]
+  let attempt = 1
+  const answers: Record<string, () => unknown> = {
+    'repo list': () => ({ repos: [{ id: 'r1', displayName: 'Bots', gitRemoteIdentity: { canonicalKey: 'github.com/acme/bots' } }] }),
+    'worktree ps': () => ({ worktrees: [{ worktreeId: 'r1::/w', repoId: 'r1', agents }] })
+  }
+  const io = {
+    resolveTool: () => 'stub',
+    orcaRead: async (_b: string, command: string) => answers[command]?.() ?? {},
+    // As gh does: only the fields asked for.
+    ghRead: async (_b: string, command: string, _r: string, extra: string[]) => (command === 'run list' ? [Object.fromEntries(Object.entries({ databaseId: 9, attempt, status: 'completed', conclusion: 'failure' }).filter(([k]) => extra.at(-1)!.split(',').includes(k)))] : [])
+  } as unknown as Parameters<typeof run>[1]
+  const boot = () => {
+    const heard: Record<string, ((e?: unknown) => void)[]> = {}
+    const on: Record<string, (i: unknown) => Promise<{ ok: boolean }>> = {}
+    const notices: string[] = []
+    let settings = () => {}
+    let last = {} as Snapshot
+    run({
+      settings: { get: async () => ({}), onDidChange: (f: () => void) => (settings = f) },
+      storage: { get: async (k: string) => (disk.has(k) ? JSON.parse(disk.get(k)!) : undefined), set: async (k: string, v: unknown) => void disk.set(k, JSON.stringify(v)) },
+      events: { on: (name: string, fn: (e?: unknown) => void) => (heard[name] ??= []).push(fn) },
+      panels: { handle: (n: string, f: (i: unknown) => Promise<{ ok: boolean }>) => (on[n] = f), post: (_n: string, s: Snapshot) => (last = s) },
+      host: { call: async (m: string, p: { body: string }) => (m === 'notifications.show' && notices.push(p.body), null) },
+      log: () => undefined
+    } as unknown as Parameters<typeof run>[0], io)
+    const chats = () => Object.fromEntries((last.office?.[0]?.items ?? []).map((a) => [a.key, a.state]))
+    return {
+      last: () => last, notices, chats, ci: () => last.ship?.[0]?.latestRun?.result, readAll: () => settings(), readOrca: () => heard['workspace.created'].forEach((f) => f()),
+      clear: (ids: unknown, undo = false) => on['failures.clear']({ ids, undo }),
+      until: async (what: string, ok: () => boolean) => { for (const end = Date.now() + 2000; !ok(); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, what) }
+    }
+  }
+  try {
+    const w = boot()
+    await w.until('both red', () => w.chats().a === 'errored' && w.ci() === 'fail')
+    const { ids } = shownFailures(w.last())
+    assert.equal(ids.length, 2)
+    // A second chat fails after that page was drawn.
+    agents = [bad('a', t0), bad('late', t0 + 1)]
+    w.readOrca()
+    await w.until('late is read', () => w.chats().late === 'errored')
+    assert.deepEqual(await w.clear([...ids, 'chat|made-up|1|1', 7]), { ok: true })
+    assert.deepEqual([w.chats(), w.ci(), w.last().undo], [{ a: 'idle', late: 'errored' }, 'cleared', ids])
+    assert.deepEqual(await w.clear('nonsense'), { ok: false })
+    deactivate()
+
+    const again = boot()
+    await again.until('still cleared after a restart', () => again.chats().a === 'idle' && again.ci() === 'cleared')
+    assert.equal(again.chats().late, 'errored')
+    await again.clear(ids, true)
+    assert.deepEqual([again.chats().a, again.ci(), again.last().undo], ['errored', 'fail', []])
+    await again.clear(ids)
+    // The same chat fails again and the same run fails its re-run.
+    agents = [bad('a', t0 + 2), bad('late', t0 + 1)]
+    attempt = 2
+    const before = again.notices.length
+    again.readAll()
+    await again.until('the later failures are red', () => again.chats().a === 'errored' && again.ci() === 'fail')
+    await again.until('and announced', () => again.notices.length > before)
+    await again.until('the entries that no longer matter are gone from storage', () => disk.get('failures.cleared') === '{}')
   } finally {
     deactivate()
   }

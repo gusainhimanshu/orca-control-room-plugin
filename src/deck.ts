@@ -53,6 +53,14 @@ export type Kpis = Record<KpiId, number>
 
 export const prFailing = (p: Pick<PrRow, 'checks'>) => p.checks === 'fail'
 
+/** The failures a view of the snapshot shows that can be cleared: how many, and every id behind them (a pull request can have several). */
+export function shownFailures(s: Snapshot): { count: number; ids: string[] } {
+  const chats = [...s.office.flatMap((g) => g.items), ...s.overview.flatMap((b) => b.workers)].map((a) => a.failure)
+  const one = new Set([...chats, ...s.ship.map((r) => r.latestRun?.failure)].filter((id): id is string => !!id))
+  const prs = s.ship.flatMap((r) => r.prs).flatMap((p) => (p.failures ? [p.failures] : []))
+  return { count: one.size + prs.length, ids: [...one, ...prs.flat()] }
+}
+
 export function kpiCounts(s: Snapshot): Kpis {
   const agents = s.office.flatMap((g) => g.items)
   const count = (state: AgentState) => agents.filter((a) => a.state === state).length
@@ -99,10 +107,11 @@ const PR: Record<Checks, { tone: KeyTone; word: string }> = {
   fail: { tone: 'danger', word: 'checks fail' },
   pending: { tone: 'accent', word: 'checks running' },
   pass: { tone: 'success', word: 'checks pass' },
-  none: { tone: 'neutral', word: 'no checks' }
+  none: { tone: 'neutral', word: 'no checks' },
+  cleared: { tone: 'neutral', word: 'checks cleared' }
 }
 const SITE: Record<SiteRow['state'], KeyTone> = { down: 'danger', degraded: 'warning', up: 'success' }
-const RUN: Record<'pass' | 'fail' | 'running', KeyTone> = { pass: 'success', fail: 'danger', running: 'accent' }
+const RUN: Record<'pass' | 'fail' | 'running' | 'cleared', KeyTone> = { pass: 'success', fail: 'danger', running: 'accent', cleared: 'neutral' }
 
 /** Sites not filed under a product share this row. */
 export const SITES_ROW = 'Sites'
@@ -143,7 +152,7 @@ export function productKeys(product: string, s: Snapshot, sites: SiteRow[]): Key
   const quiet = prs.filter((x) => !(x.checks === 'fail' || x.checks === 'pending' || x.review === 'changes'))
   if (quiet.length) {
     const green = quiet.every((x) => x.checks === 'pass')
-    keys.push({ id: id('prs'), icon: 'branch', label: plural(quiet.length, 'PR'), value: String(quiet.length), sub: green ? 'green' : 'nothing failing', tone: green ? 'success' : 'neutral', kpis: [], of: of('prs') })
+    keys.push({ id: id('prs'), icon: 'branch', label: plural(quiet.length, 'PR'), value: String(quiet.length), sub: green ? 'green' : quiet.some((x) => x.checks === 'cleared') ? PR.cleared.word : 'nothing failing', tone: green ? 'success' : 'neutral', kpis: [], of: of('prs') })
   }
   for (const r of ship) keys.push(...runKey(product, r))
 
@@ -165,7 +174,7 @@ function runKey(product: string, r: ShipRow): Key[] {
   if (r.error) return [{ id, icon: 'rocket', label: r.repo, sub: 'GitHub unreadable', tone: 'danger', kpis: [], of: { product, part: 'run', ref: r.repo } }]
   if (!r.latestRun) return []
   const run = r.latestRun
-  const word = { pass: 'CI passed', fail: 'CI failed', running: 'CI running' }[run.result]
+  const word = { pass: 'CI passed', fail: 'CI failed', running: 'CI running', cleared: 'CI cleared' }[run.result]
   return [{ id, icon: 'rocket', label: run.name, sub: word, tone: RUN[run.result], kpis: [], of: { product, part: 'run', ref: r.repo } }]
 }
 
