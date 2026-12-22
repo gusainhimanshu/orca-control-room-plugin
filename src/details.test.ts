@@ -2,7 +2,7 @@
 // `data-act` and pressing one runs `env.acts[n]`, as the panel's click handler does.
 import { assert, test } from 'orca/testing'
 import { asCollapsed, asTab, detailsHtml, type DetailsState, type TabId } from './details'
-import { clock, type AgentRow } from './model'
+import { buildShipRow, clock, type AgentRow } from './model'
 import { emptySnapshot, type Snapshot } from './protocol'
 import { gateState, type Env } from './rows'
 
@@ -424,4 +424,15 @@ test('a cleared failure stays listed in a collapsed group, in grey words with it
   assert.ok(v.has(clock(failedAt)))
   assert.ok(!v.has('Errored'))
   assert.equal(v.group('office:Alpha').description, '2 idle · +1 more')
+})
+
+test('CI with only skipped or cancelled runs says that none really ran, not that there are no runs', () => {
+  const note = (n: number) => {
+    const runs = Array.from({ length: n }, (_, i) => ({ status: 'completed', conclusion: i % 2 ? 'cancelled' : 'skipped' }))
+    const s: Snapshot = { ...snap, sites: [], siteErrors: [], ship: [buildShipRow('Alpha', 'acme/alpha', [], runs, null)] }
+    return details(s, { tab: 'ship' }).group('ship:Alpha').description
+  }
+  assert.equal(note(30), 'None of the last 30 runs really ran · 0 open')
+  assert.equal(note(1), 'The only run did not really run · 0 open')
+  assert.equal(note(0), 'No runs · 0 open')
 })

@@ -71,9 +71,16 @@ async function readSettings(orca: OrcaWorkerApi): Promise<Settings> {
   }
 }
 
+type Io = { resolveTool: typeof resolveTool; orcaRead: typeof orcaRead; ghRead: typeof ghRead }
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export default function activate(orca: OrcaWorkerApi): void {
+  run(orca, { resolveTool, orcaRead, ghRead })
+}
+
+/** The worker itself. `io` is how it finds and runs the two tools; tests hand in stand-ins. */
+export function run(orca: OrcaWorkerApi, { resolveTool, orcaRead, ghRead }: Io): void {
   let snap: Snapshot = emptySnapshot()
   let repos: RawRepo[] = []
   let stopped = false
@@ -109,7 +116,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       ])
       repos = repoList.repos ?? []
       const products = productNames(repos)
-      runLog = seeReading(runLog, ps.worktrees ?? [], readAt)
+      runLog = seeReading(runLog, ps.worktrees ?? [], readAt, Date.now())
       await orca.storage.set(RUNS_KEY, runLog).catch(() => undefined)
       const lastActive = lastActivity(ps.worktrees ?? [], products)
 

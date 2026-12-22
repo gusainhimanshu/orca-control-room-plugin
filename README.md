@@ -67,7 +67,7 @@ and Right move between the tabs, Up and Down between the rows and group headers.
   workspace when Orca knows it.
 - **Ship**: per product, open pull requests with their checks state and review state, plus the
   latest real GitHub Actions run (passed / failed / running): skipped and cancelled runs are passed
-  over, up to 30 back. At the top, when *Sites to ping* is set,
+  over, up to 30 back; when none of those really ran, the row says so. At the top, when *Sites to ping* is set,
   a **Sites** group: each site as *up* (2xx/3xx), *degraded* (4xx, or slower than 2 s) or *down*
   (5xx, timeout, DNS or connection error), with its response time and since when it has been so.
   A site written as `Product:Name=url` whose product is an Orca project shows in that product's
@@ -162,9 +162,12 @@ workers is *working* even if its main turn failed. Skipped automation runs start
 change nothing.
 
 Orca says when a finished run ended, but not when it started. So the plugin notes starts itself, from
-agent status events and its readings, and keeps them in its storage. When it cannot tell that a run
-started after the failure (it was already going when the plugin first ran, say), the failure
-**stays red** until the next run.
+agent status events and its readings, and keeps them in its storage. When it did not see a run start
+after the failure (it was already going when the plugin first ran, or its chat was missing from a
+reading, say), the failure **stays red** until the next run. A start later than now, left by a clock
+that ran fast, is dropped.
+
+A failure is announced once, while it is red. One already cleared is not.
 
 ## Where the data comes from
 

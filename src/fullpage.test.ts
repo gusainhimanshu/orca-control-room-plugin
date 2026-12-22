@@ -6,7 +6,9 @@ import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { headerHtml, showRule, STYLE, wireFull, wireRule } from './dashboard'
 import { openDashboard } from './fullpage'
-import activate, { deactivate } from './worker'
+import type { RawAgent } from './model'
+import type { Snapshot } from './protocol'
+import activate, { deactivate, run } from './worker'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
 
@@ -238,6 +240,60 @@ test('the choice survives a restart: saved, then read back by a fresh start of t
     assert.equal(first.posted.at(-1)?.statusRule, 'every', 'every open panel hears it')
     deactivate()
     assert.equal(await boot().rule(), 'every')
+  } finally {
+    deactivate()
+  }
+})
+
+test('the worker clears a failure from what its events and readings saw, keeps that across a restart, and reads past 29 skipped CI runs', async () => {
+  const disk = new Map<string, string>()
+  const failedAt = Date.now() - 60_000
+  const chat = (paneKey: string, state: string, at: number, outcome?: string): RawAgent => ({ paneKey, address: `orca_session_id:${paneKey}`, state, stateStartedAt: at, mainAgent: { state, stateStartedAt: at, outcome } })
+  const old = chat('old', 'done', failedAt, 'failure')
+  // 'b' has been going since before the failure.
+  let agents = [old, chat('b', 'working', failedAt - 60_000)]
+  const answers: Record<string, () => unknown> = {
+    'repo list': () => ({ repos: [{ id: 'r1', displayName: 'Bots', gitRemoteIdentity: { canonicalKey: 'github.com/acme/bots' } }] }),
+    'worktree ps': () => ({ worktrees: [{ worktreeId: 'r1::/w', repoId: 'r1', agents }] })
+  }
+  const ci = [...Array.from({ length: 29 }, () => ({ status: 'completed', conclusion: 'skipped' })), { status: 'completed', conclusion: 'failure' }]
+  const io = {
+    resolveTool: () => 'stub',
+    orcaRead: async (_bin: string, command: string) => answers[command]?.() ?? {},
+    ghRead: async (_bin: string, command: string, _repo: string, extra: string[]) => (command === 'run list' ? ci.slice(0, Number(extra[extra.indexOf('--limit') + 1])) : [])
+  } as unknown as Parameters<typeof run>[1]
+  const boot = () => {
+    const heard: Record<string, ((e: unknown) => void)[]> = {}
+    let last: Snapshot | undefined
+    run({
+      settings: { get: async () => ({}), onDidChange: () => undefined },
+      storage: { get: async (k: string) => (disk.has(k) ? JSON.parse(disk.get(k)!) : undefined), set: async (k: string, v: unknown) => void disk.set(k, JSON.stringify(v)) },
+      events: { on: (name: string, fn: (e: unknown) => void) => (heard[name] ??= []).push(fn) },
+      panels: { handle: () => undefined, post: (_n: string, s: Snapshot) => (last = s) },
+      host: { call: async () => null },
+      log: () => undefined
+    } as unknown as Parameters<typeof run>[0], io)
+    return {
+      emit: (state: string, at: number, outcome?: string) => heard['agent.status.changed'].forEach((fn) => fn({ paneKey: 'b', workspaceId: 'r1::/w', state, receivedAt: at, mainAgent: { state, stateStartedAt: at, outcome } })),
+      until: async (what: string, ok: (s: Snapshot) => boolean) => {
+        for (const end = Date.now() + 2000; !(last && ok(last)); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, what)
+      }
+    }
+  }
+  const oldIs = (state: string) => (s: Snapshot) => s.office[0]?.items.find((a) => a.key === 'old')?.state === state
+  try {
+    const first = boot()
+    await first.until('errored: that run began before the failure', oldIs('errored'))
+    await first.until('the 30th run, a real one, is the CI result', (s) => s.ship[0]?.latestRun?.result === 'fail')
+    // Its turn ends and a new one starts, between two readings: only the events tell.
+    const at = Date.now()
+    agents = [old, chat('b', 'working', at)]
+    first.emit('done', at - 1, 'success')
+    first.emit('working', at)
+    await first.until('cleared by the new run', oldIs('idle'))
+    deactivate()
+    // A fresh start sees only a chat that is working; the saved log knows since when.
+    await boot().until('still cleared after a restart', (s) => s.orcaAt > 0 && oldIs('idle')(s))
   } finally {
     deactivate()
   }

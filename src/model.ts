@@ -141,6 +141,8 @@ export type ShipRow = {
   repo: string
   prs: PrRow[]
   latestRun: { name: string; result: 'pass' | 'fail' | 'running'; url: string; at: number } | null
+  /** How many recent runs were read when every one was skipped or cancelled. */
+  noneRan?: number
   error: string | null
 }
 
@@ -206,12 +208,21 @@ export type RunLog = {
   chats: Record<string, { running: boolean; at: number; start: number }>
   /** By workspace: the latest start of a run that ended well. */
   good: Record<string, number>
+  /** The workspaces the last reading covered: only there does a chat it did not list count as new. */
+  workspaces: string[]
 }
-export const emptyRunLog = (): RunLog => ({ readAt: 0, chats: {}, good: {} })
-/** A run log from storage; anything else starts empty, which only leaves failures red for longer. */
+export const emptyRunLog = (): RunLog => ({ readAt: 0, chats: {}, good: {}, workspaces: [] })
+/** A run log from storage without its damaged entries, which only leaves failures red for longer. */
 export const asRunLog = (v: unknown): RunLog => {
-  const o = v as RunLog | null
-  return o && typeof o === 'object' && typeof o.readAt === 'number' && o.chats && o.good ? o : emptyRunLog()
+  const o = (v && typeof v === 'object' ? v : {}) as Partial<Record<keyof RunLog, unknown>>
+  if (typeof o.readAt !== 'number') return emptyRunLog()
+  const sound = <T>(x: unknown, ok: (e: T) => boolean) => Object.fromEntries(Object.entries((x && typeof x === 'object' ? x : {}) as Record<string, T>).filter(([, e]) => ok(e)))
+  return {
+    readAt: o.readAt,
+    chats: sound<RunLog['chats'][string]>(o.chats, (c) => typeof c?.running === 'boolean' && typeof c.at === 'number' && typeof c.start === 'number'),
+    good: sound<number>(o.good, (s) => typeof s === 'number'),
+    workspaces: Array.isArray(o.workspaces) ? o.workspaces.filter((w) => typeof w === 'string') : []
+  }
 }
 
 const leadRuns = (a: Pick<RawAgent, 'state' | 'mainAgent'>) => (a.mainAgent?.state ?? a.state ?? 'done') !== 'done'
@@ -228,19 +239,31 @@ function note(log: RunLog, workspace: string | null | undefined, a: Pick<RawAgen
   if (was && (at < was.at || (at === was.at && running === was.running))) return
   let start = was?.start ?? 0
   if (!was?.running) {
-    // It was not running at `idleAt`, so this run started after that.
+    // A known chat was not running at `idleAt`, so this run started after that. One the last reading did not list was not seen idle.
     const idleAt = log.readAt && Math.max(was?.at ?? 0, log.readAt)
-    start = idleAt && running && at > idleAt && at - idleAt <= SEEN_START_MS ? at : idleAt
+    const seen = running && at > idleAt && at - idleAt <= SEEN_START_MS && (was || (workspace && log.workspaces.includes(workspace)))
+    start = idleAt && seen ? at : was ? idleAt : 0
   }
   log.chats[a.paneKey] = { running, at, start }
   if (workspace && !running && a.mainAgent?.outcome === 'success' && start > (log.good[workspace] ?? 0)) log.good[workspace] = start
 }
 
-const copyLog = (l: RunLog): RunLog => ({ readAt: l.readAt, chats: { ...l.chats }, good: { ...l.good } })
+const copyLog = (l: RunLog): RunLog => ({ ...l, chats: { ...l.chats }, good: { ...l.good } })
 
-/** The log after a `worktree ps` reading asked for at `readAt`. */
-export function seeReading(prev: RunLog, worktrees: RawWorktree[], readAt: number): RunLog {
-  const log = copyLog(prev)
+/** Drops what a clock that ran fast left behind: a start in the future would hide failures until real time passed it. */
+function dropFuture(log: RunLog, now: number): void {
+  for (const [key, c] of Object.entries(log.chats)) {
+    if (c.at > now) delete log.chats[key]
+    else if (c.start > now) log.chats[key] = { ...c, start: 0 }
+  }
+  for (const [id, start] of Object.entries(log.good)) if (start > now) delete log.good[id]
+}
+
+/** The log after a `worktree ps` reading asked for at `readAt` and answered by `now`. */
+export function seeReading(prev: RunLog, worktrees: RawWorktree[], readAt: number, now = readAt): RunLog {
+  // Asked for before the last one: the clock was put back, so no time noted before can be trusted.
+  const log = prev.readAt > readAt ? emptyRunLog() : copyLog(prev)
+  dropFuture(log, now)
   const seen = new Set<string>()
   for (const w of worktrees) {
     for (const a of w.agents ?? []) {
@@ -252,8 +275,10 @@ export function seeReading(prev: RunLog, worktrees: RawWorktree[], readAt: numbe
   for (const [key, c] of Object.entries(log.chats)) {
     if (!seen.has(key) && c.at < readAt && (!c.running || readAt - c.at > KEEP_RUNNING_MS)) delete log.chats[key]
   }
-  const live = new Set(worktrees.map((w) => w.worktreeId))
-  for (const id of Object.keys(log.good)) if (!live.has(id)) delete log.good[id]
+  log.workspaces = worktrees.map((w) => w.worktreeId)
+  for (const id of Object.keys(log.good)) if (!log.workspaces.includes(id)) delete log.good[id]
+  // Orca's own times can still be in the future.
+  dropFuture(log, now)
   log.readAt = readAt
   return log
 }
@@ -597,6 +622,7 @@ export function buildShipRow(
     product,
     repo,
     error,
+    ...(runs?.length && !run ? { noneRan: runs.length } : {}),
     prs: (prs ?? []).map((p) => ({
       number: p.number,
       title: p.title,
@@ -617,7 +643,8 @@ export function buildShipRow(
 }
 
 // ---- Stuck-agent alarm ----
-export type Alarm = { key: string; text: string }
+/** `quiet`: a failure a newer run has cleared, never announced; its key only stays remembered if it was. */
+export type Alarm = { key: string; text: string; quiet?: boolean }
 
 /** Every agent that is stuck right now; `key` names the event so it is announced once. */
 export function stuckAlarms(office: Group<AgentRow>[], now: number, thresholdMinutes: number): Alarm[] {
@@ -627,8 +654,8 @@ export function stuckAlarms(office: Group<AgentRow>[], now: number, thresholdMin
     for (const a of g.items) {
       const long = a.since > 0 && now - a.since >= limit
       const label = `${a.title} (${g.product})`
-      // A cleared failure keeps its key: not announced again, nor as idle.
-      if (a.state === 'errored' || a.failedAt) out.push({ key: `${a.key}:errored:${a.since}`, text: `${label} errored` })
+      // A cleared failure keeps its key: not announced, now or again, nor as idle.
+      if (a.state === 'errored' || a.failedAt) out.push({ key: `${a.key}:errored:${a.since}`, text: `${label} errored`, ...(a.failedAt ? { quiet: true } : {}) })
       else if (a.state === 'waiting' && long) out.push({ key: `${a.key}:waiting:${a.since}`, text: `${label} is waiting on you` })
       else if (a.state === 'idle' && long) out.push({ key: `${a.key}:idle:${a.since}`, text: `${label} is idle` })
     }
@@ -639,7 +666,7 @@ export function stuckAlarms(office: Group<AgentRow>[], now: number, thresholdMin
 /** Alarms not announced before, and the keys to remember (only current ones, so storage stays small). */
 export function freshAlarms(current: Alarm[], seen: readonly string[]): { fresh: Alarm[]; remember: string[] } {
   const known = new Set(seen)
-  return { fresh: current.filter((a) => !known.has(a.key)), remember: current.map((a) => a.key) }
+  return { fresh: current.filter((a) => !a.quiet && !known.has(a.key)), remember: current.filter((a) => !a.quiet || known.has(a.key)).map((a) => a.key) }
 }
 
 export function alarmNotice(fresh: Alarm[]): { title: string; body: string } | null {

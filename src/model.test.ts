@@ -3,6 +3,7 @@ import { assert, test } from 'orca/testing'
 import {
   lastActivity,
   alarmNotice,
+  asRunLog,
   buildFlows,
   buildOffice,
   buildQueue,
@@ -427,7 +428,7 @@ test('status events catch a turn that ends and another that starts between readi
   assert.equal(buildOffice(ws(failed), new Map(), log)[0].items[0].state, 'errored', 'that run began before the failure')
   log = seeEvent(log, ev('working', T + 1001))
   // A reading that began before those events brings older news of 'b': ignored.
-  log = seeReading(log, ws(failed, chat('b', 'working', T - 4 * MIN)), T + 900)
+  log = seeReading(log, ws(failed, chat('b', 'working', T - 4 * MIN)), T + 900, T + 1500)
   const now = ws(failed, chat('b', 'working', T + 1001))
   assert.equal(buildOffice(now, new Map(), seeReading(log, now, T + 5000))[0].items.find((a) => a.key === 'old')?.state, 'idle')
 })
@@ -455,4 +456,67 @@ test('CI: skipped and cancelled runs are passed over to the last real one', () =
   assert.equal(latest(run('failure'), run('skipped'), run('success')), 'fail')
   assert.equal(latest(run(undefined, 'in_progress'), run('failure')), 'running')
   assert.equal(latest(run('skipped')), null)
+})
+
+test('a chat missing from a reading was not seen idle: what ran before the failure does not clear it when the chat shows up', () => {
+  const ended = chat('b', 'done', T - 20 * MIN, 'success')
+  const going = chat('b', 'working', T - 20 * MIN)
+  for (const b of [ended, going]) {
+    assert.deepEqual(both(after([T + MIN, [failed]], [T + 2 * MIN, [failed, b]])), RED, 'its row first appears after the failure')
+    assert.deepEqual(both(after([T + 1, [failed, b]], [T + MIN, []], [T + 2 * MIN, [failed, b]])), RED, 'one empty reading in between')
+  }
+  // It ended after the failure, but may have started before it.
+  assert.deepEqual(both(after([T + MIN, [failed]], [T + 9 * MIN, [failed, chat('b', 'done', T + 8 * MIN, 'success')]])), RED)
+  // Its whole workspace was missing: "working since" may be a resume.
+  let log = seeReading(emptyRunLog(), [], T + MIN)
+  const now = ws(failed, chat('b', 'working', T + MIN + 1000))
+  log = seeReading(log, now, T + MIN + 5000)
+  assert.equal(buildOffice(now, new Map(), log)[0].items.find((a) => a.key === 'old')?.state, 'errored')
+})
+
+test('a start noted while the clock ran fast never clears anything once the clock is right', () => {
+  const FAST = 330 * MIN
+  const state = (log: RunLog, w: RawWorktree[]) => buildOffice(w, new Map(), log)[0].items.find((a) => a.key === 'old')?.state
+  // Readings and Orca's own times all ran fast, then the clock was corrected and 'old' failed at T.
+  const early = chat('old', 'done', T - 60 * MIN, 'success')
+  let log = seeReading(emptyRunLog(), ws(early, idleB), T - 2 * MIN + FAST)
+  const b = chat('b', 'done', T - MIN + FAST, 'success')
+  log = seeReading(log, ws(early, b), T - MIN + FAST + 1)
+  for (const at of [T + 1000, T + 60 * MIN, T + FAST + 60 * MIN]) {
+    log = seeReading(log, ws(failed, b), at)
+    assert.equal(state(log, ws(failed, b)), 'errored', `${(at - T) / MIN} minutes after the failure`)
+  }
+  // Only an event came with a fast clock; the readings around it were right.
+  log = seeReading(emptyRunLog(), ws(chat('old', 'working', T - 5 * MIN), idleB), T - MIN)
+  log = seeEvent(log, { paneKey: 'b', workspaceId: 'folder:bot', state: 'done', receivedAt: T + FAST, mainAgent: { state: 'done', outcome: 'success', stateStartedAt: T + FAST } })
+  log = seeEvent(log, { paneKey: 'b', workspaceId: 'folder:bot', state: 'working', receivedAt: T + FAST + 1, mainAgent: { state: 'working', stateStartedAt: T + FAST + 1 } })
+  const now = ws(failed, chat('b', 'working', T + FAST + 1))
+  for (const at of [T + 1000, T + FAST + 60 * MIN]) {
+    log = seeReading(log, now, at)
+    assert.equal(state(log, now), 'errored')
+  }
+})
+
+test('damaged entries of a saved run log are skipped; the good ones still count', () => {
+  const whole = { readAt: T + 1, chats: { b: { running: true, at: T + 1, start: T + 1 } }, good: { 'folder:bot': T + 1 }, workspaces: ['folder:bot'] }
+  assert.deepEqual(asRunLog(JSON.parse(JSON.stringify(whole))), whole)
+  const damaged = { ...whole, chats: { ...whole.chats, k: null, l: 'x', m: { running: true, at: 'soon', start: 1 }, n: { at: 1, start: 1 } }, good: { ...whole.good, w: null, x: 'later' }, workspaces: ['folder:bot', 7] }
+  const log = asRunLog(damaged)
+  assert.deepEqual(log, whole)
+  assert.equal(seeReading(asRunLog({ readAt: 1, chats: { k: null }, good: {} }), ws(failed), T + 2).readAt, T + 2)
+  for (const v of [null, undefined, 'x', [], { readAt: 'now' }, { readAt: 1 }, { readAt: 1, chats: 3, good: null }]) assert.deepEqual(asRunLog(v).chats, {})
+})
+
+test('a failure already cleared is never announced; if it turns red later it is', () => {
+  const r = after([T + 1, [failed, idleB]], [T + MIN, [failed, chat('b', 'working', T + MIN - 1)]])
+  const now = ws(failed, chat('b', 'working', T + MIN - 1))
+  const grey = stuckAlarms(buildOffice(now, new Map(), r.log), T + 60 * MIN, 15)
+  const red = stuckAlarms(buildOffice(now, new Map()), T + 60 * MIN, 15)
+  const key = `old:errored:${T}`
+  const first = freshAlarms(grey, [])
+  assert.deepEqual(first.fresh, [])
+  assert.deepEqual(freshAlarms(red, first.remember).fresh.map((a) => a.key), [key], 'nobody heard of it yet')
+  // Announced while red, then cleared, then red again: once is enough.
+  const heard = freshAlarms(grey, [key])
+  assert.deepEqual([heard.fresh, freshAlarms(red, heard.remember).fresh], [[], []])
 })
