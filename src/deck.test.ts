@@ -279,9 +279,14 @@ test('shown failures: each counted once, only those on the page, and none that c
     activeDays: 15,
     lastActive: { Alpha: now }
   }
-  assert.deepEqual(shownFailures(activeOnly(s, now).view), { count: 4, ids: ['chat|r|1|1', 'chat|g|1|1', 'ci|3', 'ci|1', 'ci|2'] })
-  assert.equal(shownFailures(s).count, 5, 'the Details tabs also list the inactive project')
-  assert.deepEqual(shownFailures(emptySnapshot()), { count: 0, ids: [] })
+  assert.deepEqual(shownFailures(activeOnly(s, now).view), [
+    { kind: 'chat', ids: ['chat|r|1|1'] },
+    { kind: 'chat', ids: ['chat|g|1|1'] },
+    { kind: 'ci', ids: ['ci|3'] },
+    { kind: 'pr', ids: ['ci|1', 'ci|2'] }
+  ])
+  assert.equal(shownFailures(s).length, 5, 'the Details tabs also list the inactive project')
+  assert.deepEqual(shownFailures(emptySnapshot()), [])
 })
 
 test('a cleared run and pull request keep their keys, with no red and in no count', () => {

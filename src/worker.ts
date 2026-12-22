@@ -334,13 +334,12 @@ export function run(orca: OrcaWorkerApi, { resolveTool, orcaRead, ghRead }: Io):
     if (!Array.isArray(ids)) return { ok: false }
     await loaded
     const before = cleared
-    if (undo) cleared = Object.fromEntries(Object.entries(cleared).filter(([id]) => !ids.includes(id)))
-    else {
-      // Only what the page showed, and only while it is still a failure here.
-      const failing = new Set(shownFailures(snap).ids)
-      const now = Date.now()
-      cleared = { ...cleared, ...Object.fromEntries(ids.filter((id) => failing.has(id)).map((id) => [id, now])) }
-    }
+    // Only what the page showed, and only while it is still a failure here: after a restart, not before it is read again.
+    const can = new Set(undo ? Object.keys(cleared) : shownFailures(snap).flatMap((f) => f.ids))
+    const changed = ids.filter((id) => can.has(id))
+    if (!changed.length) return { ok: true, changed }
+    const now = Date.now()
+    cleared = undo ? Object.fromEntries(Object.entries(cleared).filter(([id]) => !changed.includes(id))) : { ...cleared, ...Object.fromEntries(changed.map((id) => [id, now])) }
     try {
       await orca.storage.set(CLEARED_KEY, cleared)
     } catch {
@@ -348,7 +347,7 @@ export function run(orca: OrcaWorkerApi, { resolveTool, orcaRead, ghRead }: Io):
       return { ok: false }
     }
     publish(view())
-    return { ok: true }
+    return { ok: true, changed }
   })
 
   orca.panels.handle('navigate', async ({ worktreeId, address }) => {

@@ -53,12 +53,15 @@ export type Kpis = Record<KpiId, number>
 
 export const prFailing = (p: Pick<PrRow, 'checks'>) => p.checks === 'fail'
 
-/** The failures a view of the snapshot shows that can be cleared: how many, and every id behind them (a pull request can have several). */
-export function shownFailures(s: Snapshot): { count: number; ids: string[] } {
+/** One failure "Clear failures" can take; a pull request has an id per failed check. */
+export type Failure = { kind: 'chat' | 'ci' | 'pr'; ids: string[] }
+
+/** The failures a view of the snapshot shows that can be cleared. */
+export function shownFailures(s: Snapshot): Failure[] {
   const chats = [...s.office.flatMap((g) => g.items), ...s.overview.flatMap((b) => b.workers)].map((a) => a.failure)
-  const one = new Set([...chats, ...s.ship.map((r) => r.latestRun?.failure)].filter((id): id is string => !!id))
-  const prs = s.ship.flatMap((r) => r.prs).flatMap((p) => (p.failures ? [p.failures] : []))
-  return { count: one.size + prs.length, ids: [...one, ...prs.flat()] }
+  const each = (kind: Failure['kind'], ids: (string | undefined)[]) => [...new Set(ids)].flatMap((id) => (id ? [{ kind, ids: [id] }] : []))
+  const prs = s.ship.flatMap((r) => r.prs).flatMap((p) => (p.failures ? [{ kind: 'pr' as const, ids: p.failures }] : []))
+  return [...each('chat', chats), ...each('ci', s.ship.map((r) => r.latestRun?.failure)), ...prs]
 }
 
 export function kpiCounts(s: Snapshot): Kpis {

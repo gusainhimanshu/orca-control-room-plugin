@@ -73,8 +73,8 @@ declare module 'orca' {
     'navigate': { input: { worktreeId: string; address?: string | null }; output: { ok: boolean } }
     /** The status button: remembered by the worker, then posted to every open panel. */
     'status.rule': { input: { rule: StatusRule }; output: { ok: boolean } }
-    /** Clear failures, or bring them back with `undo`: the ids the page showed. Only remembered by this plugin; nothing is deleted. */
-    'failures.clear': { input: { ids: string[]; undo: boolean }; output: { ok: boolean } }
+    /** Clear failures, or bring them back with `undo`: the ids the page showed. `changed`: those it really did. Only remembered by this plugin; nothing is deleted. */
+    'failures.clear': { input: { ids: string[]; undo: boolean }; output: { ok: boolean; changed?: string[] } }
     /** Open the Dashboard as a tab of the focused workspace: writes its one .crdeck file there. */
     'dashboard.open': { output: { ok: boolean; error?: string } }
     /** The one write: resolve a decision gate the owner confirmed in the panel. */

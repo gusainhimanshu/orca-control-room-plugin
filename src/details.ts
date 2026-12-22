@@ -3,7 +3,9 @@
 // Every product group starts collapsed, still listing its running rows and "+N more"; a collapsed group
 // with something waiting on you is marked 🟠, with something failing or down 🔴.
 import { running, type AgentRow, type AgentState, type ShipRow } from './model'
-import { layoutOverview } from './overview'
+import { shownFailures } from './deck'
+import { layoutOverview, prTone } from './overview'
+import type { Snapshot } from './protocol'
 import { siteGroup, type SiteRow } from './sites'
 import { act, agentHtml, esc, flowHtml, needHtml, pill, prHtml, row, runHtml, siteHtml, taskHtml, ul, workerHtml, goTo, openUrl, type Env } from './rows'
 
@@ -186,10 +188,20 @@ function ship(env: Env, st: DetailsState, changed: () => void): string {
 const LABEL: Record<TabId, string> = { overview: 'Overview', queue: 'Queue', office: 'Office', flows: 'Flows', ship: 'Ship' }
 const DRAW: Record<TabId, (env: Env, st: DetailsState, changed: () => void) => string> = { overview, queue, office, flows, ship }
 
+/** How many failures each tab holds that "Clear failures" takes, so all of them are in sight before a press. */
+function failuresByTab(s: Snapshot): Partial<Record<TabId, number>> {
+  const count = (x: Partial<Snapshot>) => shownFailures({ ...s, office: [], overview: [], ship: [], ...x }).length
+  // The diagram also draws the pull requests the bots' items link.
+  const linked = new Set(s.overview.flatMap((b) => [...b.prs, ...b.workers.flatMap((w) => w.prs)]).filter((p) => prTone(p, s.ship).tone === 'danger').map((p) => p.ref.toLowerCase()))
+  const ship = s.ship.map((r) => ({ ...r, latestRun: null, prs: r.prs.filter((p) => linked.has(`${r.repo}#${p.number}`.toLowerCase())) }))
+  return { overview: count({ overview: s.overview, ship }), office: count({ office: s.office }), ship: count({ ship: s.ship }) }
+}
+
 /** The tab bar and the chosen tab's body. Picking a tab or toggling a group calls `changed`. */
 export function detailsHtml(env: Env, st: DetailsState, changed: () => void): string {
+  const failed = failuresByTab(env.snap)
   const tabs = TABS.map((t) => {
-    const label = t === 'queue' ? `Queue · ${env.snap.needsYou.length}` : LABEL[t]
+    const label = t === 'queue' ? `Queue · ${env.snap.needsYou.length}` : failed[t] ? `${LABEL[t]} · ${failed[t]} failed` : LABEL[t]
     const on = st.tab === t
     return `<button role="tab" class="tab" id="tab-${t}" data-tab="${t}" aria-selected="${on}" tabindex="${on ? 0 : -1}" ${act(env, () => ((st.tab = t), changed()))}>${esc(label)}</button>`
   }).join('')

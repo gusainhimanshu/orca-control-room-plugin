@@ -171,10 +171,14 @@ A failure is announced once, while it is red. One already cleared is not.
 
 ### Clear failures
 
-**Clear failures · N** (0.14.0) shows in the header, in the sidebar and on the full page, while the page
+**Clear N failures** (0.14.0) shows in the header, in the sidebar and on the full page, while the page
 shows a failure it can clear: failed chats (red, or grey *last run failed*), a failed latest Actions run,
 and pull requests with failed checks (one each, however many checks). The full page and the sidebar's
 Dashboard leave out inactive projects, so only Details counts theirs.
+
+One press clears all of them, on every tab of Details. So the button names them by kind (*Clear 3 failures: 2
+chats, 1 CI*), and each tab that holds some says how many (*Ship · 1 failed*; a failure can be on Overview too).
+After the press, the line under the header says how many were really cleared.
 
 It marks those failures as seen **in Control Room only**. No chat, GitHub run or workspace is deleted or
 changed. A cleared chat reads *Idle*; a cleared run or pull request stays listed as *CI cleared* or *Checks

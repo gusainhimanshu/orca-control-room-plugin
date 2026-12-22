@@ -3,7 +3,7 @@
 // open a pull request, run or site in the browser (Orca asks first), and answer a decision gate only
 // after an inline confirm. In the sidebar (0.9.0) the header also switches to the Details tabs (src/details.ts).
 // The keys come from src/deck.ts and the rows from src/rows.ts; this file only draws.
-import { activeOnly, buildDeck, highlighted, isEmpty, keyById, moveFocus, pulses, rowsBehind, shownFailures, type Deck, type Dir, type Key, type KeyIcon, type KpiId } from './deck'
+import { activeOnly, buildDeck, highlighted, isEmpty, keyById, moveFocus, pulses, rowsBehind, shownFailures, type Deck, type Dir, type Failure, type Key, type KeyIcon, type KpiId } from './deck'
 import { asCollapsed, asTab, detailsHtml, TABS, type DetailsState } from './details'
 import type { StatusRule } from './model'
 import { asSnapshot, emptySnapshot, type Snapshot } from './protocol'
@@ -462,32 +462,49 @@ export function wireRule(doc: Pick<Document, 'getElementById'>, choose: (rule: S
 }
 
 /** What the page shows right now: a press sends exactly these, so a failure not drawn yet stays. */
-let drawn: { count: number; ids: string[]; undo: string[] } = { count: 0, ids: [], undo: [] }
+let drawn: { failures: Failure[]; undo: string[] } = { failures: [], undo: [] }
+
+const failures = (n: number) => `${n} failure${n === 1 ? '' : 's'}`
+/** The button's words: everything a press clears, by kind, whichever tab lists it. */
+export function clearText(shown: Failure[]): string {
+  const n = (kind: Failure['kind']) => shown.filter((f) => f.kind === kind).length
+  const kinds = [n('chat') && `${n('chat')} chat${n('chat') === 1 ? '' : 's'}`, n('ci') && `${n('ci')} CI`, n('pr') && `${n('pr')} PR${n('pr') === 1 ? '' : 's'}`]
+  return `Clear ${failures(shown.length)}: ${kinds.filter(Boolean).join(', ')}`
+}
 
 /** Shows "Clear failures" while the page shows a failure it can clear, and "Undo" after a clearing. */
-export function showClear(doc: Pick<Document, 'getElementById' | 'activeElement'>, shown: { count: number; ids: string[] }, undo: string[]): void {
-  drawn = { ...shown, undo }
+export function showClear(doc: Pick<Document, 'getElementById' | 'activeElement'>, shown: Failure[], undo: string[]): void {
+  drawn = { failures: shown, undo }
   const clear = doc.getElementById('clear')
   const back = doc.getElementById('undo')
   if (!clear || !back) return
   const focused = doc.activeElement
-  clear.textContent = `Clear failures · ${shown.count}`
-  clear.hidden = !shown.count
+  clear.textContent = clearText(shown)
+  clear.hidden = !shown.length
   back.hidden = !undo.length
   // A button that goes hands focus to the one in its place, never to the top of the page.
   if ((focused === clear || focused === back) && (focused as HTMLElement).hidden) [clear, back, doc.getElementById('rule-last')].find((b) => b && !b.hidden)?.focus()
 }
 
-export function wireClear(doc: Pick<Document, 'getElementById'>, send: (ids: string[], undo: boolean) => Promise<{ ok: boolean }>): void {
+export function wireClear(doc: Pick<Document, 'getElementById'>, send: (ids: string[], undo: boolean) => Promise<{ ok: boolean; changed?: string[] }>): void {
   const msg = doc.getElementById('full-msg')
   const on = (id: string, undo: boolean) =>
     doc.getElementById(id)?.addEventListener('click', () => {
-      const { count } = drawn
+      const pressed = drawn
       if (msg) msg.textContent = ''
-      void send(undo ? drawn.undo : drawn.ids, undo)
-        .catch(() => ({ ok: false }))
-        .then(({ ok }) => {
-          if (msg) msg.textContent = !ok ? 'That was not saved. Try again.' : undo ? 'The cleared failures show again.' : `Cleared ${count} failure${count === 1 ? '' : 's'} in Control Room. Nothing was deleted.`
+      void send(undo ? pressed.undo : pressed.failures.flatMap((f) => f.ids), undo)
+        .catch((): { ok: boolean; changed?: string[] } => ({ ok: false }))
+        .then(({ ok, changed = [] }) => {
+          const all = pressed.failures.length
+          const done = pressed.failures.filter((f) => f.ids.every((id) => changed.includes(id))).length
+          const said = undo
+            ? changed.length ? 'The cleared failures show again.' : 'Nothing was brought back.'
+            : done === all
+              ? `Cleared ${failures(all)} in Control Room. Nothing was deleted.`
+              : done
+                ? `Cleared ${done} of ${failures(all)}. The rest changed or is still being read. Try again in a minute.`
+                : `${all === 1 ? 'The failure was not cleared: it' : `None of the ${failures(all)} was cleared: they`} changed or ${all === 1 ? 'is' : 'are'} still being read. Try again in a minute.`
+          if (msg) msg.textContent = ok ? said : 'That was not saved. Try again.'
         })
     })
   on('clear', false)

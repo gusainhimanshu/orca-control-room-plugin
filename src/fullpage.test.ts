@@ -4,11 +4,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { headerHtml, showClear, showRule, STYLE, wireClear, wireFull, wireRule } from './dashboard'
+import { clearText, headerHtml, showClear, showRule, start, STYLE, wireClear, wireFull, wireRule } from './dashboard'
 import { openDashboard } from './fullpage'
 import { shownFailures } from './deck'
 import type { RawAgent } from './model'
-import type { Snapshot } from './protocol'
+import { emptySnapshot, type Snapshot } from './protocol'
 import activate, { deactivate, run } from './worker'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
@@ -310,33 +310,48 @@ test('Clear failures and Undo are real buttons in both views, hidden until there
   }
 })
 
-test('the button says how many, sends only what was drawn, says the result, and focus moves to Undo in its place', async () => {
+test('the button names what it clears by kind', () => {
+  const f = (...kinds: ('chat' | 'ci' | 'pr')[]) => clearText(kinds.map((kind) => ({ kind, ids: [] })))
+  assert.equal(f('chat', 'ci'), 'Clear 2 failures: 1 chat, 1 CI')
+  assert.equal(f('chat', 'chat', 'ci', 'ci', 'pr', 'pr'), 'Clear 6 failures: 2 chats, 2 CI, 2 PRs')
+  assert.equal(f('pr'), 'Clear 1 failure: 1 PR')
+})
+
+test('the button sends only what was drawn, says what was really cleared, and focus moves to Undo in its place', async () => {
   const doc = { activeElement: null as unknown, getElementById: (id: string) => els[id] ?? null }
   const el = () => ({ hidden: true, textContent: '', press: () => {}, focus() { doc.activeElement = this }, setAttribute() {}, addEventListener(_t: string, f: () => void) { this.press = f } })
   const els: Record<string, ReturnType<typeof el>> = { clear: el(), undo: el(), 'full-msg': el(), 'rule-last': el() }
   const d = doc as unknown as Document
   const sent: unknown[] = []
-  let ok = true
-  wireClear(d, async (ids, undo) => (sent.push([ids, undo]), { ok }))
-  showClear(d, { count: 2, ids: ['a', 'b', 'c'] }, [])
-  assert.deepEqual([els.clear.hidden, els.clear.textContent, els.undo.hidden], [false, 'Clear failures · 2', true])
+  const two = [{ kind: 'chat' as const, ids: ['a'] }, { kind: 'pr' as const, ids: ['b', 'c'] }]
+  let answer: { ok: boolean; changed?: string[] } = { ok: true, changed: ['a', 'b', 'c'] }
+  wireClear(d, async (ids, undo) => (sent.push([ids, undo]), answer))
+  showClear(d, two, [])
+  assert.deepEqual([els.clear.hidden, els.clear.textContent, els.undo.hidden], [false, 'Clear 2 failures: 1 chat, 1 PR', true])
   els.clear.focus()
   // 'late' has arrived at the worker, but this page has not drawn it.
   els.clear.press()
   await settle()
   assert.deepEqual(sent, [[['a', 'b', 'c'], false]])
   assert.match(els['full-msg'].textContent, /Cleared 2 failures/)
-  showClear(d, { count: 0, ids: [] }, ['a', 'b', 'c'])
+  showClear(d, [], ['a', 'b', 'c'])
   assert.deepEqual([els.clear.hidden, els.undo.hidden, doc.activeElement === els.undo], [true, false, true])
   els.undo.press()
   await settle()
   assert.deepEqual(sent[1], [['a', 'b', 'c'], true])
-  showClear(d, { count: 2, ids: ['a', 'b', 'c'] }, [])
+  showClear(d, two, [])
   assert.ok(doc.activeElement === els.clear)
-  ok = false
-  els.clear.press()
-  await settle()
-  assert.match(els['full-msg'].textContent, /not saved/)
+  const said = async (button: 'clear' | 'undo', a: typeof answer) => {
+    answer = a
+    els[button].press()
+    await settle()
+    return els['full-msg'].textContent
+  }
+  assert.match(await said('clear', { ok: true, changed: [] }), /^None of the 2 failures was cleared/)
+  assert.match(await said('clear', { ok: true, changed: ['a'] }), /^Cleared 1 of 2 failures/)
+  assert.match(await said('clear', { ok: true, changed: ['a', 'b'] }), /^Cleared 1 of 2 failures/, 'a pull request counts once all its checks are cleared')
+  assert.match(await said('clear', { ok: false }), /not saved/)
+  assert.match(await said('undo', { ok: true, changed: [] }), /^Nothing was brought back/)
 })
 
 test('the worker clears a chat and a CI run it showed, on every panel, across a restart; later failures stay red; undo brings them back', async () => {
@@ -379,13 +394,14 @@ test('the worker clears a chat and a CI run it showed, on every panel, across a 
   try {
     const w = boot()
     await w.until('both red', () => w.chats().a === 'errored' && w.ci() === 'fail')
-    const { ids } = shownFailures(w.last())
+    const ids = shownFailures(w.last()).flatMap((f) => f.ids)
     assert.equal(ids.length, 2)
     // A second chat fails after that page was drawn.
     agents = [bad('a', t0), bad('late', t0 + 1)]
     w.readOrca()
     await w.until('late is read', () => w.chats().late === 'errored')
-    assert.deepEqual(await w.clear([...ids, 'chat|made-up|1|1', 7]), { ok: true })
+    assert.deepEqual(await w.clear([...ids, 'chat|made-up|1|1', 7]), { ok: true, changed: ids })
+    assert.deepEqual(await w.clear(ids), { ok: true, changed: [] }, 'cleared already')
     assert.deepEqual([w.chats(), w.ci(), w.last().undo], [{ a: 'idle', late: 'errored' }, 'cleared', ids])
     assert.deepEqual(await w.clear('nonsense'), { ok: false })
     deactivate()
@@ -393,7 +409,8 @@ test('the worker clears a chat and a CI run it showed, on every panel, across a 
     const again = boot()
     await again.until('still cleared after a restart', () => again.chats().a === 'idle' && again.ci() === 'cleared')
     assert.equal(again.chats().late, 'errored')
-    await again.clear(ids, true)
+    assert.deepEqual(await again.clear(ids, true), { ok: true, changed: ids })
+    assert.deepEqual(await again.clear(ids, true), { ok: true, changed: [] })
     assert.deepEqual([again.chats().a, again.ci(), again.last().undo], ['errored', 'fail', []])
     await again.clear(ids)
     // The same chat fails again and the same run fails its re-run.
@@ -406,5 +423,83 @@ test('the worker clears a chat and a CI run it showed, on every panel, across a 
     await again.until('the entries that no longer matter are gone from storage', () => disk.get('failures.cleared') === '{}')
   } finally {
     deactivate()
+  }
+})
+
+test('after a restart, clearing CI before GitHub is read again clears nothing and says so', async () => {
+  const on: Record<string, (i: unknown) => Promise<unknown>> = {}
+  const saved: string[] = []
+  // Settings never answer, so nothing is read.
+  run({
+    settings: { get: () => new Promise(() => undefined), onDidChange: () => undefined },
+    storage: { get: async () => undefined, set: async (k: string) => void saved.push(k) },
+    events: { on: () => undefined },
+    panels: { handle: (n: string, f: (i: unknown) => Promise<unknown>) => (on[n] = f), post: () => undefined },
+    host: { call: async () => null },
+    log: () => undefined
+  } as unknown as Parameters<typeof run>[0], {} as Parameters<typeof run>[1])
+  try {
+    assert.deepEqual(await on['failures.clear']({ ids: ['ci|acme/bots|run|9|1'], undo: false }), { ok: true, changed: [] })
+  } finally {
+    deactivate()
+  }
+})
+
+/** Enough of a page for `start`: an element per id, each keeping what it was told. */
+function fakePage(stored: unknown, snapshot: Snapshot) {
+  const page = { activeElement: null as unknown }
+  const el = () => {
+    const parts: Record<string, unknown> = {}
+    const heard: Record<string, () => void> = {}
+    return {
+      hidden: true, textContent: '', innerHTML: '', dataset: {}, tagName: 'DIV', style: {},
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute() {}, focus() {}, scrollIntoView() {}, append() {},
+      contains: (x: unknown) => !!x && x === page.activeElement,
+      querySelector: (s: string) => (parts[s] ??= el()), querySelectorAll: () => [],
+      addEventListener: (t: string, f: () => void) => void (heard[t] = f), press: () => heard.click?.()
+    }
+  }
+  const els: Record<string, ReturnType<typeof el>> = {}
+  const asked: { ids: string[]; undo: boolean }[] = []
+  let post: (s: Snapshot) => void = () => undefined
+  const document = Object.assign(page, { head: el(), body: el(), createElement: el, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [], getElementById: (id: string) => (els[id] ??= el()) })
+  const orca = {
+    storage: { get: async () => stored, set: async () => undefined },
+    plugin: { on: (_n: string, f: typeof post) => (post = f), request: async (m: string, i: { ids: string[]; undo: boolean }) => (m === 'snapshot.get' ? snapshot : (m === 'failures.clear' && asked.push(i), { ok: true, changed: i?.ids })) }
+  }
+  return { globals: { document, orca, window: { addEventListener() {} }, setInterval: () => 0 }, els, asked, post: (s: Snapshot) => post(s), type: () => (page.activeElement = { tagName: 'INPUT', dataset: {} }) }
+}
+
+test('the page itself shows the button and connects it: sidebar Dashboard, full page and Details', async () => {
+  const chat = (key: string) => ({ key, title: key, agent: 'claude', workspace: 'w', state: 'errored' as const, since: 1, detail: '', worktreeId: 'w', address: key, failure: `chat|${key}|1|1` })
+  const base: Snapshot = { ...emptySnapshot(), orcaAt: 1, ghAt: 1, projects: ['Quiet'], activeDays: 15 }
+  const ship = [{ product: 'Loose', repo: 'a/b', error: null, prs: [], latestRun: { name: 'CI', result: 'fail' as const, url: '', at: 1, failure: 'ci|a/b|run|1|1' } }]
+  const views: [string, boolean, unknown, Snapshot, string, string[]][] = [
+    ['sidebar Dashboard', true, null, { ...base, office: [{ product: 'Loose', items: [chat('one')] }] }, 'Clear 1 failure: 1 chat', ['chat|one|1|1']],
+    ['full page', false, null, { ...base, ship }, 'Clear 1 failure: 1 CI', ['ci|a/b|run|1|1']],
+    // The inactive project is listed in Details only, so this text cannot come from the Dashboard's own drawing.
+    ['Details', true, { view: 'details', tab: 'office' }, { ...base, ship, office: [{ product: 'Quiet', items: [chat('hid')] }] }, 'Clear 2 failures: 1 chat, 1 CI', ['chat|hid|1|1', 'ci|a/b|run|1|1']]
+  ]
+  const g = globalThis as unknown as Record<string, unknown>
+  const before = ['document', 'orca', 'window', 'setInterval'].map((k) => [k, g[k]] as const)
+  try {
+    for (const [name, panel, stored, s, text, ids] of views) {
+      const page = fakePage(stored, s)
+      Object.assign(g, page.globals)
+      start(panel)
+      await new Promise((r) => setTimeout(r, 5))
+      assert.deepEqual([page.els.clear.hidden, page.els.clear.textContent], [false, text], name)
+      if (name === 'Details') {
+        // Someone is typing an answer, so the page is not drawn again: the text, and what a press sends, stay too.
+        page.type()
+        page.post({ ...s, office: [{ product: 'Quiet', items: [chat('hid'), chat('late')] }] })
+        assert.equal(page.els.clear.textContent, text)
+      }
+      page.els.clear.press()
+      assert.deepEqual(page.asked, [{ ids, undo: false }], name)
+    }
+  } finally {
+    for (const [k, v] of before) g[k] = v
   }
 })

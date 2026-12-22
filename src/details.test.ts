@@ -436,3 +436,20 @@ test('CI with only skipped or cancelled runs says that none really ran, not that
   assert.equal(note(1), 'The only run did not really run · 0 open')
   assert.equal(note(0), 'No runs · 0 open')
 })
+
+test('every tab that holds failures says how many, whichever tab is open', () => {
+  const base = { ...snap, sites: [], siteErrors: [] }
+  const bot = { name: 'Helper', doing: '', open: 0, needsYou: 0, lastSaid: '', worktreeId: null, address: null }
+  const s: Snapshot = {
+    ...base,
+    office: [{ product: 'Alpha', items: [{ ...agent('r', 'errored'), failure: 'chat|r|1|1' }, { ...agent('g', 'idle'), failedAt: 1, failure: 'chat|g|1|1' }] }],
+    ship: [{ product: 'Alpha', repo: 'acme/alpha', error: null, prs: [{ number: 1, title: 'Red', url: '', draft: false, checks: 'fail', review: 'none', failures: ['ci|1', 'ci|2'] }], latestRun: { name: 'CI', result: 'fail', url: '', at: 1, failure: 'ci|3' } }],
+    overview: [{ ...bot, prs: [{ ref: 'acme/alpha#1', title: '', url: null, state: 'open', checks: '' }], workers: [{ key: 'w', label: 'w', state: 'errored', failure: 'chat|r|1|1', worktreeId: null, address: null, prs: [] }] }]
+  }
+  const tabs = (x: Snapshot, tab: TabId) => {
+    const env = { snap: x, acts: [], gate: gateState() } as unknown as Env
+    return [...detailsHtml(env, { tab, collapsed: {} }, () => undefined).matchAll(/role="tab"[^>]*>([^<]*)</g)].map((m) => m[1])
+  }
+  for (const tab of ['queue', 'office'] as const) assert.deepEqual(tabs(s, tab), ['Overview · 2 failed', 'Queue · 1', 'Office · 2 failed', 'Flows', 'Ship · 2 failed'])
+  assert.deepEqual(tabs(base, 'office'), ['Overview', 'Queue · 1', 'Office', 'Flows', 'Ship'])
+})
