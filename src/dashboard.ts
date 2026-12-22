@@ -168,7 +168,7 @@ button.row:hover { border-color: var(--orca-border); background: color-mix(in ok
 .seg .btn { border: 0; border-radius: 0; }
 .seg .btn + .btn { border-left: 1px solid var(--orca-border); }
 .seg .btn[aria-pressed="true"] { background: var(--orca-card); color: var(--orca-foreground); font-weight: 600; box-shadow: inset 0 -2px 0 var(--orca-ring); }
-.panel header { flex-wrap: wrap; row-gap: 6px; }
+header { flex-wrap: wrap; row-gap: 6px; }
 .details h3 { margin: 16px 0 6px; font-size: 12px; font-weight: 600; color: var(--orca-muted-foreground); }
 .details ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 4px; }
