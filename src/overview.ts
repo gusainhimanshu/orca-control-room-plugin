@@ -1,7 +1,7 @@
 // The Overview: who hands work to whom. Pure: `buildOverview` turns what the worker already reads
 // (bot items and their links, workers, agents, the inbox) into bots -> workers -> pull requests;
 // `layoutOverview` places that as nodes on tiers and rows, with edges, for the panel to draw.
-import type { AgentRow, AgentState, BotItems, Group, RawMessage, RawWorker, ShipRow } from './model'
+import { clock, type AgentRow, type AgentState, type BotItems, type Group, type RawMessage, type RawWorker, type ShipRow } from './model'
 
 export type WorkerState = AgentState | 'done'
 export type PrRef = { ref: string; title: string; url: string | null; state: string; checks: string }
@@ -11,6 +11,8 @@ export type OverviewWorker = {
   state: WorkerState
   worktreeId: string | null
   address: string | null
+  /** As on its agent's row: its failure was cleared by a newer real run. */
+  failedAt?: number
   prs: PrRef[]
 }
 export type OverviewBot = {
@@ -72,6 +74,7 @@ export function buildOverview(input: OverviewInput): OverviewBot[] {
         state,
         worktreeId: w?.workspace ?? null,
         address: w?.terminal ?? null,
+        ...(agent?.failedAt ? { failedAt: agent.failedAt } : {}),
         prs: []
       }
       workers.set(dispatchId, row)
@@ -184,7 +187,7 @@ export function layoutOverview(bots: OverviewBot[], ship: ShipRow[]): { nodes: O
     for (const w of b.workers) {
       const wid = `worker:${b.name}:${w.key}`
       add(
-        { id: wid, kind: 'worker', label: w.label, sub: WORKER_WORD[w.state], tier: 2, tone: WORKER_TONE[w.state], waiting: w.state === 'waiting', nav: w.worktreeId ? { worktreeId: w.worktreeId, address: w.address } : null },
+        { id: wid, kind: 'worker', label: w.label, sub: w.failedAt ? `idle, last run failed ${clock(w.failedAt)}` : WORKER_WORD[w.state], tier: 2, tone: WORKER_TONE[w.state], waiting: w.state === 'waiting', nav: w.worktreeId ? { worktreeId: w.worktreeId, address: w.address } : null },
         id
       )
       for (const pr of w.prs) prNode(pr, wid, 3)

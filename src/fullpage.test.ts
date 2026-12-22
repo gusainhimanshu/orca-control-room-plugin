@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { headerHtml, STYLE, wireFull } from './dashboard'
+import { headerHtml, showRule, STYLE, wireFull, wireRule } from './dashboard'
 import { openDashboard } from './fullpage'
+import activate, { deactivate } from './worker'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
 
@@ -181,4 +182,63 @@ test('a refusal still waiting to be said is dropped when a press within 150 ms s
   await settle()
   assert.equal(asked, 2)
   assert.equal(h.text(), '', 'no stale refusal after the success')
+})
+
+// ---- The status button: "Last real run" or "Every failed chat" ----
+test('the status choice is two real buttons that say which is pressed, in the sidebar and on the full page', () => {
+  for (const panel of [true, false]) {
+    const html = headerHtml(panel)
+    // A native, focusable <button>: Tab reaches it, Enter and Space press it, a reader says "pressed".
+    assert.match(html, /role="group" aria-label="Status from"/)
+    assert.match(html, /<button class="btn" id="rule-last" aria-pressed="true"[^>]*>Last real run<\/button>/)
+    assert.match(html, /<button class="btn" id="rule-every" aria-pressed="false"[^>]*>Every failed chat<\/button>/)
+    assert.ok(!/id="rule-[^>]*(tabindex|disabled)/.test(html))
+    assert.match(html, /id="full-msg" role="status"/)
+  }
+})
+
+test('pressing a status button asks the worker; the pressed state follows its snapshot, and a refusal is said', async () => {
+  const el = () => ({ attrs: {} as Record<string, string>, press: () => {}, textContent: '', setAttribute(k: string, v: string) { this.attrs[k] = v }, addEventListener(_t: string, f: () => void) { this.press = f } })
+  const els: Record<string, ReturnType<typeof el>> = { 'rule-last': el(), 'rule-every': el(), 'full-msg': el() }
+  const doc = { getElementById: (id: string) => els[id] ?? null } as unknown as Document
+  const asked: string[] = []
+  let ok = true
+  wireRule(doc, async (rule) => (asked.push(rule), { ok }))
+  els['rule-every'].press()
+  showRule(doc, 'every')
+  assert.deepEqual([asked, els['rule-last'].attrs['aria-pressed'], els['rule-every'].attrs['aria-pressed']], [['every'], 'false', 'true'])
+  ok = false
+  els['rule-last'].press()
+  await settle()
+  assert.match(els['full-msg'].textContent, /not saved/)
+  assert.equal(els['rule-every'].attrs['aria-pressed'], 'true')
+})
+
+test('the choice survives a restart: saved, then read back by a fresh start of the worker', async () => {
+  const disk = new Map<string, string>()
+  // Settings never answer, so no reading round starts and no real command runs.
+  const boot = () => {
+    const on: Record<string, (input?: unknown) => Promise<unknown>> = {}
+    const posted: { statusRule: string }[] = []
+    activate({
+      settings: { get: () => new Promise(() => undefined), onDidChange: () => undefined },
+      storage: { get: async (k: string) => (disk.has(k) ? JSON.parse(disk.get(k)!) : undefined), set: async (k: string, v: unknown) => void disk.set(k, JSON.stringify(v)) },
+      events: { on: () => undefined },
+      panels: { handle: (name: string, fn: (input?: unknown) => Promise<unknown>) => (on[name] = fn), post: (_n: string, s: { statusRule: string }) => posted.push(s) },
+      host: { call: async () => null },
+      log: () => undefined
+    } as unknown as Parameters<typeof activate>[0])
+    return { on, posted, rule: async () => ((await on['snapshot.get']()) as { statusRule: string }).statusRule }
+  }
+  try {
+    const first = boot()
+    assert.equal(await first.rule(), 'last')
+    assert.deepEqual(await first.on['status.rule']({ rule: 'nonsense' }), { ok: false })
+    assert.deepEqual(await first.on['status.rule']({ rule: 'every' }), { ok: true })
+    assert.equal(first.posted.at(-1)?.statusRule, 'every', 'every open panel hears it')
+    deactivate()
+    assert.equal(await boot().rule(), 'every')
+  } finally {
+    deactivate()
+  }
 })

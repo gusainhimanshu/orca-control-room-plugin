@@ -7,17 +7,22 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
   alarmNotice,
+  asRule,
+  asRunLog,
   buildFlows,
   buildOffice,
   buildQueue,
   botHomes,
   buildShipRow,
+  emptyRunLog,
   fromFullInbox,
   freshAlarms,
   githubRepos,
   lastActivity,
   productNames,
   resolveRefusal,
+  seeEvent,
+  seeReading,
   stuckAlarms,
   type BotItems,
   type RawGate,
@@ -45,7 +50,11 @@ export const ORCA_EVERY_MS = 5_000
 export const GH_EVERY_MS = 60_000
 export const SITES_EVERY_MS = 60_000
 const FLOW_LIMIT = 40
+// shortcut: this many skipped or cancelled runs in a row read as no runs; raise it if a repo skips more.
+const CI_RUNS = 30
 const SEEN_KEY = 'alarms.seen'
+const RULE_KEY = 'status.rule'
+const RUNS_KEY = 'runs.seen'
 
 type Settings = { notifications: boolean; stuckMinutes: number; shipRepos: string; orcaPath: string; sites: string; allowAnswer: boolean; activeDays: number }
 
@@ -68,6 +77,17 @@ export default function activate(orca: OrcaWorkerApi): void {
   let snap: Snapshot = emptySnapshot()
   let repos: RawRepo[] = []
   let stopped = false
+  let runLog = emptyRunLog()
+  /** Draws the last reading again under the rule now chosen; nothing before the first reading. */
+  let derive: () => Partial<Snapshot> = () => ({})
+  // What an earlier start of this worker remembered. Unreadable storage only means the defaults.
+  const loaded = Promise.all([orca.storage.get(RULE_KEY), orca.storage.get(RUNS_KEY)]).then(
+    ([rule, log]) => {
+      snap = { ...snap, statusRule: asRule(rule) }
+      runLog = asRunLog(log)
+    },
+    () => undefined
+  )
 
   const publish = (next: Partial<Snapshot>) => {
     // An error set to undefined is cleared; dropping the key keeps the snapshot plain JSON.
@@ -77,17 +97,20 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   async function orcaRound(): Promise<void> {
+    await loaded
     const settings = await readSettings(orca)
     const bin = resolveTool('orca', settings.orcaPath)
     if (!bin) return publish({ errors: { orca: 'Orca CLI not found. Set its path in Settings.' } })
     try {
+      const readAt = Date.now()
       const [repoList, ps] = await Promise.all([
         orcaRead<{ repos: RawRepo[] }>(bin, 'repo list'),
         orcaRead<{ worktrees: RawWorktree[] }>(bin, 'worktree ps', ['--limit', '500'])
       ])
       repos = repoList.repos ?? []
       const products = productNames(repos)
-      const office = buildOffice(ps.worktrees ?? [], products)
+      runLog = seeReading(runLog, ps.worktrees ?? [], readAt)
+      await orca.storage.set(RUNS_KEY, runLog).catch(() => undefined)
       const lastActive = lastActivity(ps.worktrees ?? [], products)
 
       // Bot items: the owner's queue. A separate source, so a failure leaves the rest showing.
@@ -150,10 +173,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       const repoProducts = new Map(githubRepos(repos).map((r) => [r.repo.toLowerCase(), r.product]))
       const homes = botHomes(ps.worktrees ?? [])
-      const queue = buildQueue({ items, runs, workers, products, repoProducts, office, homes })
-      const overview = buildOverview({ items, workers, office, messages, taskTitles: titles, homes })
-      publish({ orcaAt: Date.now(), office, flows, overview, ...queue, projects: [...new Set(products.values())], allowAnswer: settings.allowAnswer, lastActive, activeDays: settings.activeDays, errors: { orca: undefined, bots: botsError, runs: runsError, flows: flowsError } })
-      await statusBar(queue.needsYou.length)
+      derive = () => {
+        const office = buildOffice(ps.worktrees ?? [], products, snap.statusRule === 'last' ? runLog : undefined)
+        return { office, overview: buildOverview({ items, workers, office, messages, taskTitles: titles, homes }), ...buildQueue({ items, runs, workers, products, repoProducts, office, homes }) }
+      }
+      publish({ orcaAt: Date.now(), flows, ...derive(), projects: [...new Set(products.values())], allowAnswer: settings.allowAnswer, lastActive, activeDays: settings.activeDays, errors: { orca: undefined, bots: botsError, runs: runsError, flows: flowsError } })
+      await statusBar(snap.needsYou.length)
       await alarm(settings)
     } catch (e) {
       publish({ errors: { orca: message(e) } })
@@ -173,7 +198,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       try {
         const [prs, runs] = await Promise.all([
           ghRead<RawPr[]>(bin, 'pr list', repo, ['--state', 'open', '--limit', '30', '--json', PR_FIELDS]),
-          ghRead<RawWorkflowRun[]>(bin, 'run list', repo, ['--limit', '1', '--json', RUN_FIELDS])
+          ghRead<RawWorkflowRun[]>(bin, 'run list', repo, ['--limit', String(CI_RUNS), '--json', RUN_FIELDS])
         ])
         return buildShipRow(product, repo, prs, runs, null)
       } catch (e) {
@@ -240,6 +265,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   enqueue(sitesRound)
 
   // Agent and workspace changes refresh early instead of waiting for the next tick.
+  orca.events.on('agent.status.changed', (e) => void loaded.then(() => (runLog = seeEvent(runLog, e))))
   for (const event of ['agent.status.changed', 'workspace.created', 'workspace.removed'] as const) {
     orca.events.on(event, () => enqueue(orcaRound))
   }
@@ -249,7 +275,23 @@ export default function activate(orca: OrcaWorkerApi): void {
     enqueue(sitesRound)
   })
 
-  orca.panels.handle('snapshot.get', async () => snap)
+  orca.panels.handle('snapshot.get', async () => {
+    await loaded
+    return snap
+  })
+
+  orca.panels.handle('status.rule', async ({ rule }) => {
+    if (rule !== 'last' && rule !== 'every') return { ok: false }
+    await loaded
+    try {
+      await orca.storage.set(RULE_KEY, rule)
+    } catch {
+      return { ok: false }
+    }
+    snap = { ...snap, statusRule: rule }
+    publish(derive())
+    return { ok: true }
+  })
 
   orca.panels.handle('navigate', async ({ worktreeId, address }) => {
     if (address?.startsWith('term_')) {

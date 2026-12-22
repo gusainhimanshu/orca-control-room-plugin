@@ -5,6 +5,7 @@
 // The keys come from src/deck.ts and the rows from src/rows.ts; this file only draws.
 import { activeOnly, buildDeck, highlighted, isEmpty, keyById, moveFocus, pulses, rowsBehind, type Deck, type Dir, type Key, type KeyIcon, type KpiId } from './deck'
 import { asCollapsed, asTab, detailsHtml, TABS, type DetailsState } from './details'
+import type { StatusRule } from './model'
 import { asSnapshot, emptySnapshot, type Snapshot } from './protocol'
 import { act, ago, askGate, detailHtml, esc, gateState, type Env } from './rows'
 
@@ -90,6 +91,9 @@ h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--orca-mute
 .key.head .label { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
 .key .sub { font-size: 11px; color: var(--orca-muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .key[data-tone="warning"] .sub, .key[data-tone="danger"] .sub { color: color-mix(in oklab, var(--tone) 70%, var(--orca-card-foreground)); }
+/* A grey key's words wrap and it grows to fit: "idle, last run failed" with its time must show whole. */
+.key[data-tone="neutral"] { height: auto; min-height: var(--key); }
+.key[data-tone="neutral"] .sub { white-space: normal; }
 /* A pressed KPI dims everything it does not count. */
 body.lit .key:not(.on) { opacity: 0.32; }
 body.lit .key.on { outline: 2px solid var(--tone); outline-offset: 3px; }
@@ -366,6 +370,7 @@ function take(next: Snapshot): void {
   if (snap && !s.sitesAt && snap.sitesAt) Object.assign(s, { sitesAt: snap.sitesAt, sites: snap.sites, siteErrors: snap.siteErrors })
   snap = s
   env.snap = s
+  showRule(document, s.statusRule)
   render()
   tick()
 }
@@ -409,8 +414,9 @@ export function headerHtml(panel: boolean): string {
     : `<div class="seg" role="group" aria-label="View"><button class="btn" id="v-dashboard" aria-pressed="true" title="The wall of keys">Dashboard</button><button class="btn" id="v-details" aria-pressed="false" title="Overview, Queue, Office, Flows and Ship as lists">Details</button></div>
        <button class="btn full" id="full" title="The same wall, full width, as a tab of this workspace">${icon('layers')}Open full page</button>`
   // Always in the page, never hidden: a live region that appears with its text is often not read out.
-  const msg = panel ? `<p class="full-msg" id="full-msg" role="status"></p>` : ''
-  return `<header>${title}<span class="meta" id="meta" aria-live="polite"></span></header>${msg}`
+  const msg = `<p class="full-msg" id="full-msg" role="status"></p>`
+  const rule = `<div class="seg" role="group" aria-label="Status from"><button class="btn" id="rule-last" aria-pressed="true" title="Errored only when a workspace's last real run failed. An older failure turns grey once a newer run in the same workspace goes well or is running">Last real run</button><button class="btn" id="rule-every" aria-pressed="false" title="Errored for every chat whose own last run failed, whatever ran beside it since">Every failed chat</button></div>`
+  return `<header>${title}${rule}<span class="meta" id="meta" aria-live="polite"></span></header>${msg}`
 }
 
 /** "Open full page" asks the worker to open the Dashboard tab; a refusal shows one line under the header. */
@@ -431,6 +437,27 @@ export function wireFull(doc: Pick<Document, 'getElementById'>, open: () => Prom
   })
 }
 
+const RULES = ['last', 'every'] as const
+/** Says which status rule is on. */
+export function showRule(doc: Pick<Document, 'getElementById'>, rule: StatusRule): void {
+  for (const r of RULES) doc.getElementById(`rule-${r}`)?.setAttribute('aria-pressed', String(r === rule))
+}
+
+/** The status button asks the worker, whose next snapshot shows the choice in every open panel. */
+export function wireRule(doc: Pick<Document, 'getElementById'>, choose: (rule: StatusRule) => Promise<{ ok: boolean }>): void {
+  const msg = doc.getElementById('full-msg')
+  for (const r of RULES) {
+    doc.getElementById(`rule-${r}`)?.addEventListener('click', () => {
+      if (msg) msg.textContent = ''
+      void choose(r)
+        .catch(() => ({ ok: false }))
+        .then(({ ok }) => {
+          if (!ok && msg) msg.textContent = 'The status choice was not saved. Try again.'
+        })
+    })
+  }
+}
+
 /** Draws the wall: `panel` for the sidebar panel (src/wall.ts), else the full-page editor (src/dashboard-editor.ts). */
 export function start(panel: boolean): void {
   isPanel = panel
@@ -440,6 +467,7 @@ export function start(panel: boolean): void {
   document.body.classList.toggle('panel', panel)
   document.body.innerHTML = `${headerHtml(panel)}<main id="app"></main>`
   wireFull(document, () => orca.plugin.request('dashboard.open'))
+  wireRule(document, (rule) => orca.plugin.request('status.rule', { rule }))
   document.getElementById('v-dashboard')?.addEventListener('click', () => setView('dashboard'))
   document.getElementById('v-details')?.addEventListener('click', () => setView('details'))
   render()
