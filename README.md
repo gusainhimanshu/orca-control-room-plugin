@@ -169,6 +169,36 @@ that ran fast, is dropped.
 
 A failure is announced once, while it is red. One already cleared is not.
 
+### Clear failures
+
+**Clear N failures** (0.14.0) shows in the header, in the sidebar and on the full page, while the page
+shows a failure it can clear: failed chats (red, or grey *last run failed*), a failed latest Actions run,
+and pull requests with failed checks (one each, however many checks). The full page and the sidebar's
+Dashboard leave out inactive projects, so only Details counts theirs.
+
+One press clears all of them, on every tab of Details. So the button names them by kind (*Clear 3 failures: 2
+chats, 1 CI*), and each tab that holds some says how many (*Ship · 1 failed*; a failure can be on Overview too).
+After the press, the line under the header says how many were really cleared.
+
+It marks those failures as seen **in Control Room only**. No chat, GitHub run or workspace is deleted or
+changed. A cleared chat reads *Idle*; a cleared run or pull request stays listed as *CI cleared* or *Checks
+cleared*. None of them is counted or announced. **Undo** takes the button's place for 10 minutes and brings
+the last clearing back.
+
+It clears those exact failures, never the chat, repo or project, so a later failure shows red as usual:
+
+- a chat failure is known by its chat, when it failed and its last update;
+- an Actions run by its id and attempt, so a re-run that fails again is new;
+- a failed check by its job and finish time (a commit status by its context and time). One new failed
+  check makes its pull request red again.
+
+A failure that lacks any of these is not counted by the button and stays. So does one that arrived after the
+page was drawn. If Orca updates a failed chat without a new run, the failure can come back red: clear it again.
+A pull request the Overview knows only from a bot's item (its repo is not on the Ship board) cannot be cleared.
+
+What was cleared is kept in the plugin's storage, so it survives a restart. An entry goes once its failure
+is gone, or after a week when its chat or repo can no longer be read.
+
 ## Where the data comes from
 
 Only a fixed allow-list of commands, run with argument arrays (never a shell), see
@@ -233,7 +263,7 @@ in its view; the rest of the panel keeps working.
 | `agent:read` | hear agent status changes to refresh early and to note when runs start |
 | `workspace:write` | **only** `terminal.focus` and `workspace.open`, so a click can take you to an agent, and `editor.open` for the Dashboard tab. Nothing renames, hides or runs commands |
 | `notifications:show` | the stuck-agent alarm and site down / back notifications |
-| `storage:own` | remember which alarms were already shown, the panel's view, tab and open groups, the status choice, and when runs started |
+| `storage:own` | remember which alarms were already shown, the panel's view, tab and open groups, the status choice, when runs started, and which failures you cleared |
 | `settings:own` | read the seven settings below |
 
 ## Settings

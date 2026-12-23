@@ -7,6 +7,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
   alarmNotice,
+  asCleared,
   asRule,
   asRunLog,
   buildFlows,
@@ -14,6 +15,8 @@ import {
   buildQueue,
   botHomes,
   buildShipRow,
+  chatFailures,
+  dropOld,
   emptyRunLog,
   fromFullInbox,
   freshAlarms,
@@ -23,8 +26,13 @@ import {
   resolveRefusal,
   seeEvent,
   seeReading,
+  shipFailures,
   stuckAlarms,
+  undoable,
+  withCleared,
   type BotItems,
+  type Cleared,
+  type Failures,
   type RawGate,
   type RawChat,
   type RawItem,
@@ -37,8 +45,10 @@ import {
   type RawWorker,
   type RawWorkflowRun,
   type RawWorktree,
-  type RunData
+  type RunData,
+  type ShipRow
 } from './model'
+import { shownFailures } from './deck'
 import { buildOverview } from './overview'
 import { openDashboard } from './fullpage'
 import { resolveTool } from './platform'
@@ -55,6 +65,7 @@ const CI_RUNS = 30
 const SEEN_KEY = 'alarms.seen'
 const RULE_KEY = 'status.rule'
 const RUNS_KEY = 'runs.seen'
+const CLEARED_KEY = 'failures.cleared'
 
 type Settings = { notifications: boolean; stuckMinutes: number; shipRepos: string; orcaPath: string; sites: string; allowAnswer: boolean; activeDays: number }
 
@@ -85,13 +96,25 @@ export function run(orca: OrcaWorkerApi, { resolveTool, orcaRead, ghRead }: Io):
   let repos: RawRepo[] = []
   let stopped = false
   let runLog = emptyRunLog()
-  /** Draws the last reading again under the rule now chosen; nothing before the first reading. */
+  let cleared: Cleared = {}
+  /** The last GitHub reading, cleared failures and all. */
+  let ship: ShipRow[] = []
+  /** The last Orca reading under the rule now chosen; nothing before the first reading. */
   let derive: () => Partial<Snapshot> = () => ({})
+  /** The last readings drawn again, after the rule or what is cleared changed. */
+  const view = (): Partial<Snapshot> => ({ ...derive(), ship: ship.map((r) => withCleared(r, cleared)), undo: undoable(cleared, Date.now()) })
+  const tidy = async (kind: 'chat' | 'ci', f: Failures) => {
+    const next = dropOld(cleared, kind, f, Date.now())
+    if (Object.keys(next).length === Object.keys(cleared).length) return
+    cleared = next
+    await orca.storage.set(CLEARED_KEY, cleared).catch(() => undefined)
+  }
   // What an earlier start of this worker remembered. Unreadable storage only means the defaults.
-  const loaded = Promise.all([orca.storage.get(RULE_KEY), orca.storage.get(RUNS_KEY)]).then(
-    ([rule, log]) => {
+  const loaded = Promise.all([orca.storage.get(RULE_KEY), orca.storage.get(RUNS_KEY), orca.storage.get(CLEARED_KEY)]).then(
+    ([rule, log, gone]) => {
       snap = { ...snap, statusRule: asRule(rule) }
       runLog = asRunLog(log)
+      cleared = asCleared(gone)
     },
     () => undefined
   )
@@ -118,6 +141,7 @@ export function run(orca: OrcaWorkerApi, { resolveTool, orcaRead, ghRead }: Io):
       const products = productNames(repos)
       runLog = seeReading(runLog, ps.worktrees ?? [], readAt, Date.now())
       await orca.storage.set(RUNS_KEY, runLog).catch(() => undefined)
+      await tidy('chat', chatFailures(ps.worktrees ?? []))
       const lastActive = lastActivity(ps.worktrees ?? [], products)
 
       // Bot items: the owner's queue. A separate source, so a failure leaves the rest showing.
@@ -181,10 +205,10 @@ export function run(orca: OrcaWorkerApi, { resolveTool, orcaRead, ghRead }: Io):
       const repoProducts = new Map(githubRepos(repos).map((r) => [r.repo.toLowerCase(), r.product]))
       const homes = botHomes(ps.worktrees ?? [])
       derive = () => {
-        const office = buildOffice(ps.worktrees ?? [], products, snap.statusRule === 'last' ? runLog : undefined)
+        const office = buildOffice(ps.worktrees ?? [], products, snap.statusRule === 'last' ? runLog : undefined, cleared)
         return { office, overview: buildOverview({ items, workers, office, messages, taskTitles: titles, homes }), ...buildQueue({ items, runs, workers, products, repoProducts, office, homes }) }
       }
-      publish({ orcaAt: Date.now(), flows, ...derive(), projects: [...new Set(products.values())], allowAnswer: settings.allowAnswer, lastActive, activeDays: settings.activeDays, errors: { orca: undefined, bots: botsError, runs: runsError, flows: flowsError } })
+      publish({ orcaAt: Date.now(), flows, ...view(), projects: [...new Set(products.values())], allowAnswer: settings.allowAnswer, lastActive, activeDays: settings.activeDays, errors: { orca: undefined, bots: botsError, runs: runsError, flows: flowsError } })
       await statusBar(snap.needsYou.length)
       await alarm(settings)
     } catch (e) {
@@ -193,6 +217,7 @@ export function run(orca: OrcaWorkerApi, { resolveTool, orcaRead, ghRead }: Io):
   }
 
   async function ghRound(): Promise<void> {
+    await loaded
     const settings = await readSettings(orca)
     const bin = resolveTool('gh')
     if (!bin) return publish({ ghAt: Date.now(), errors: { gh: 'GitHub CLI (gh) not found on PATH.' } })
@@ -201,12 +226,16 @@ export function run(orca: OrcaWorkerApi, { resolveTool, orcaRead, ghRead }: Io):
       .filter(Boolean)
       .map((repo) => ({ repo, product: githubRepos(repos).find((r) => r.repo.toLowerCase() === repo.toLowerCase())?.product ?? repo }))
     const targets = watched.length ? watched : githubRepos(repos)
-    const ship = await mapLimit(targets, 4, async ({ product, repo }) => {
+    const seen: Failures = { now: [], covered: [] }
+    ship = await mapLimit(targets, 4, async ({ product, repo }) => {
       try {
         const [prs, runs] = await Promise.all([
           ghRead<RawPr[]>(bin, 'pr list', repo, ['--state', 'open', '--limit', '30', '--json', PR_FIELDS]),
           ghRead<RawWorkflowRun[]>(bin, 'run list', repo, ['--limit', String(CI_RUNS), '--json', RUN_FIELDS])
         ])
+        const f = shipFailures(repo, prs, runs)
+        seen.now.push(...f.now)
+        seen.covered.push(...f.covered)
         return buildShipRow(product, repo, prs, runs, null)
       } catch (e) {
         return buildShipRow(product, repo, null, null, message(e))
@@ -214,7 +243,8 @@ export function run(orca: OrcaWorkerApi, { resolveTool, orcaRead, ghRead }: Io):
     })
     ship.sort((a, b) => a.product.localeCompare(b.product))
     const failing = ship.length > 0 && ship.every((s) => s.error)
-    publish({ ghAt: Date.now(), ship, errors: { gh: failing ? ship[0].error ?? undefined : undefined } })
+    await tidy('ci', seen)
+    publish({ ghAt: Date.now(), ...view(), errors: { gh: failing ? ship[0].error ?? undefined : undefined } })
   }
 
   async function sitesRound(): Promise<void> {
@@ -296,8 +326,28 @@ export function run(orca: OrcaWorkerApi, { resolveTool, orcaRead, ghRead }: Io):
       return { ok: false }
     }
     snap = { ...snap, statusRule: rule }
-    publish(derive())
+    publish(view())
     return { ok: true }
+  })
+
+  orca.panels.handle('failures.clear', async ({ ids, undo }) => {
+    if (!Array.isArray(ids)) return { ok: false }
+    await loaded
+    const before = cleared
+    // Only what the page showed, and only while it is still a failure here: after a restart, not before it is read again.
+    const can = new Set(undo ? Object.keys(cleared) : shownFailures(snap).flatMap((f) => f.ids))
+    const changed = ids.filter((id) => can.has(id))
+    if (!changed.length) return { ok: true, changed }
+    const now = Date.now()
+    cleared = undo ? Object.fromEntries(Object.entries(cleared).filter(([id]) => !changed.includes(id))) : { ...cleared, ...Object.fromEntries(changed.map((id) => [id, now])) }
+    try {
+      await orca.storage.set(CLEARED_KEY, cleared)
+    } catch {
+      cleared = before
+      return { ok: false }
+    }
+    publish(view())
+    return { ok: true, changed }
   })
 
   orca.panels.handle('navigate', async ({ worktreeId, address }) => {

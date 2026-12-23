@@ -3,7 +3,7 @@
 // open a pull request, run or site in the browser (Orca asks first), and answer a decision gate only
 // after an inline confirm. In the sidebar (0.9.0) the header also switches to the Details tabs (src/details.ts).
 // The keys come from src/deck.ts and the rows from src/rows.ts; this file only draws.
-import { activeOnly, buildDeck, highlighted, isEmpty, keyById, moveFocus, pulses, rowsBehind, type Deck, type Dir, type Key, type KeyIcon, type KpiId } from './deck'
+import { activeOnly, buildDeck, highlighted, isEmpty, keyById, moveFocus, pulses, rowsBehind, shownFailures, type Deck, type Dir, type Failure, type Key, type KeyIcon, type KpiId } from './deck'
 import { asCollapsed, asTab, detailsHtml, TABS, type DetailsState } from './details'
 import type { StatusRule } from './model'
 import { asSnapshot, emptySnapshot, type Snapshot } from './protocol'
@@ -168,13 +168,13 @@ button.row:hover { border-color: var(--orca-border); background: color-mix(in ok
 .seg .btn { border: 0; border-radius: 0; }
 .seg .btn + .btn { border-left: 1px solid var(--orca-border); }
 .seg .btn[aria-pressed="true"] { background: var(--orca-card); color: var(--orca-foreground); font-weight: 600; box-shadow: inset 0 -2px 0 var(--orca-ring); }
-.panel header { flex-wrap: wrap; row-gap: 6px; }
+header { flex-wrap: wrap; row-gap: 6px; }
 .details h3 { margin: 16px 0 6px; font-size: 12px; font-weight: 600; color: var(--orca-muted-foreground); }
 .details ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 4px; }
 .tab { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid transparent; background: none; color: var(--orca-muted-foreground); cursor: pointer; }
 .tab[aria-selected="true"] { color: var(--orca-foreground); border-color: var(--orca-border); background: var(--orca-card); font-weight: 600; }
-.tab:focus-visible, .grp-h:focus-visible, .node:focus-visible, .seg .btn:focus-visible, .full:focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 2px; }
+.tab:focus-visible, .grp-h:focus-visible, .node:focus-visible, .seg .btn:focus-visible, header .btn:focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 2px; }
 .grp { padding: 0; margin-top: 8px; border: 1px solid color-mix(in oklab, var(--orca-border) 70%, transparent); border-radius: 10px; }
 .grp[data-tone="warning"] { border-color: var(--ask); } .grp[data-tone="danger"] { border-color: var(--bad); }
 .grp-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; width: 100%; padding: 8px 10px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -249,6 +249,7 @@ function render(): void {
     return
   }
   if (isPanel && view === 'details') return drawDetails(app)
+  showClear(document, shownFailures(activeOnly(snap, Date.now()).view), snap.undo)
   const focused = (document.activeElement as HTMLElement | null)?.dataset?.id
   deck = buildDeck(snap, Date.now())
   const rows = deck.rows.length || deck.hidden
@@ -297,6 +298,7 @@ function drawDetails(app: HTMLElement): void {
   const active = app.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null
   // Never redraw under someone typing an answer.
   if (active?.tagName === 'INPUT') return
+  if (snap) showClear(document, shownFailures(snap), snap.undo)
   env.acts = []
   app.innerHTML = `<div class="details">${detailsHtml(env, details, detailsChanged)}</div>`
   const mark = focusMark(active)
@@ -416,7 +418,8 @@ export function headerHtml(panel: boolean): string {
   // Always in the page, never hidden: a live region that appears with its text is often not read out.
   const msg = `<p class="full-msg" id="full-msg" role="status"></p>`
   const rule = `<div class="seg" role="group" aria-label="Status from"><button class="btn" id="rule-last" aria-pressed="true" title="Errored only when a workspace's last real run failed. An older failure turns grey once a newer run in the same workspace goes well or is running">Last real run</button><button class="btn" id="rule-every" aria-pressed="false" title="Errored for every chat whose own last run failed, whatever ran beside it since">Every failed chat</button></div>`
-  return `<header>${title}${rule}<span class="meta" id="meta" aria-live="polite"></span></header>${msg}`
+  const clear = `<button class="btn" id="clear" hidden title="Marks these failures as seen, in Control Room only. Deletes nothing; a new failure shows as usual">Clear failures</button><button class="btn" id="undo" hidden title="Shows the failures you just cleared again">Undo</button>`
+  return `<header>${title}${rule}${clear}<span class="meta" id="meta" aria-live="polite"></span></header>${msg}`
 }
 
 /** "Open full page" asks the worker to open the Dashboard tab; a refusal shows one line under the header. */
@@ -458,6 +461,56 @@ export function wireRule(doc: Pick<Document, 'getElementById'>, choose: (rule: S
   }
 }
 
+/** What the page shows right now: a press sends exactly these, so a failure not drawn yet stays. */
+let drawn: { failures: Failure[]; undo: string[] } = { failures: [], undo: [] }
+
+const failures = (n: number) => `${n} failure${n === 1 ? '' : 's'}`
+/** The button's words: everything a press clears, by kind, whichever tab lists it. */
+export function clearText(shown: Failure[]): string {
+  const n = (kind: Failure['kind']) => shown.filter((f) => f.kind === kind).length
+  const kinds = [n('chat') && `${n('chat')} chat${n('chat') === 1 ? '' : 's'}`, n('ci') && `${n('ci')} CI`, n('pr') && `${n('pr')} PR${n('pr') === 1 ? '' : 's'}`]
+  return `Clear ${failures(shown.length)}: ${kinds.filter(Boolean).join(', ')}`
+}
+
+/** Shows "Clear failures" while the page shows a failure it can clear, and "Undo" after a clearing. */
+export function showClear(doc: Pick<Document, 'getElementById' | 'activeElement'>, shown: Failure[], undo: string[]): void {
+  drawn = { failures: shown, undo }
+  const clear = doc.getElementById('clear')
+  const back = doc.getElementById('undo')
+  if (!clear || !back) return
+  const focused = doc.activeElement
+  clear.textContent = clearText(shown)
+  clear.hidden = !shown.length
+  back.hidden = !undo.length
+  // A button that goes hands focus to the one in its place, never to the top of the page.
+  if ((focused === clear || focused === back) && (focused as HTMLElement).hidden) [clear, back, doc.getElementById('rule-last')].find((b) => b && !b.hidden)?.focus()
+}
+
+export function wireClear(doc: Pick<Document, 'getElementById'>, send: (ids: string[], undo: boolean) => Promise<{ ok: boolean; changed?: string[] }>): void {
+  const msg = doc.getElementById('full-msg')
+  const on = (id: string, undo: boolean) =>
+    doc.getElementById(id)?.addEventListener('click', () => {
+      const pressed = drawn
+      if (msg) msg.textContent = ''
+      void send(undo ? pressed.undo : pressed.failures.flatMap((f) => f.ids), undo)
+        .catch((): { ok: boolean; changed?: string[] } => ({ ok: false }))
+        .then(({ ok, changed = [] }) => {
+          const all = pressed.failures.length
+          const done = pressed.failures.filter((f) => f.ids.every((id) => changed.includes(id))).length
+          const said = undo
+            ? changed.length ? 'The cleared failures show again.' : 'Nothing was brought back.'
+            : done === all
+              ? `Cleared ${failures(all)} in Control Room. Nothing was deleted.`
+              : done
+                ? `Cleared ${done} of ${failures(all)}. The rest changed or is still being read. Try again in a minute.`
+                : `${all === 1 ? 'The failure was not cleared: it' : `None of the ${failures(all)} was cleared: they`} changed or ${all === 1 ? 'is' : 'are'} still being read. Try again in a minute.`
+          if (msg) msg.textContent = ok ? said : 'That was not saved. Try again.'
+        })
+    })
+  on('clear', false)
+  on('undo', true)
+}
+
 /** Draws the wall: `panel` for the sidebar panel (src/wall.ts), else the full-page editor (src/dashboard-editor.ts). */
 export function start(panel: boolean): void {
   isPanel = panel
@@ -468,6 +521,7 @@ export function start(panel: boolean): void {
   document.body.innerHTML = `${headerHtml(panel)}<main id="app"></main>`
   wireFull(document, () => orca.plugin.request('dashboard.open'))
   wireRule(document, (rule) => orca.plugin.request('status.rule', { rule }))
+  wireClear(document, (ids, undo) => orca.plugin.request('failures.clear', { ids, undo }))
   document.getElementById('v-dashboard')?.addEventListener('click', () => setView('dashboard'))
   document.getElementById('v-details')?.addEventListener('click', () => setView('details'))
   render()

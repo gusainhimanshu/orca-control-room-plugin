@@ -45,4 +45,4 @@ export async function ghRead<T>(bin: string, command: string, repo: string, extr
 }
 
 export const PR_FIELDS = 'number,title,url,isDraft,reviewDecision,statusCheckRollup'
-export const RUN_FIELDS = 'status,conclusion,name,workflowName,url,createdAt'
+export const RUN_FIELDS = 'databaseId,attempt,status,conclusion,name,workflowName,url,createdAt'

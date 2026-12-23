@@ -13,6 +13,8 @@ export type OverviewWorker = {
   address: string | null
   /** As on its agent's row: its failure was cleared by a newer real run. */
   failedAt?: number
+  /** As on its agent's row: the failure it shows. */
+  failure?: string
   prs: PrRef[]
 }
 export type OverviewBot = {
@@ -75,6 +77,7 @@ export function buildOverview(input: OverviewInput): OverviewBot[] {
         worktreeId: w?.workspace ?? null,
         address: w?.terminal ?? null,
         ...(agent?.failedAt ? { failedAt: agent.failedAt } : {}),
+        ...(agent?.failure ? { failure: agent.failure } : {}),
         prs: []
       }
       workers.set(dispatchId, row)
@@ -145,10 +148,11 @@ const WORKER_WORD: Record<WorkerState, string> = { waiting: 'waiting on you', er
 export function prTone(pr: PrRef, ship: ShipRow[]): { tone: NodeTone; word: string } {
   if (pr.state && pr.state !== 'open') return { tone: 'neutral', word: pr.state }
   let c = pr.checks.toLowerCase()
+  const m = /^([^#\s]+)#(\d+)$/.exec(pr.ref)
+  const row = m && ship.find((r) => r.repo.toLowerCase() === m[1].toLowerCase())?.prs.find((p) => p.number === Number(m[2]))
+  if (row?.checks === 'cleared' && c !== 'success' && c !== 'pending') return { tone: 'neutral', word: 'checks cleared' }
   if (!c) {
-    const m = /^([^#\s]+)#(\d+)$/.exec(pr.ref)
-    const row = m && ship.find((r) => r.repo.toLowerCase() === m[1].toLowerCase())?.prs.find((p) => p.number === Number(m[2]))
-    c = row ? { pass: 'success', fail: 'failure', pending: 'pending', none: '' }[row.checks] : ''
+    c = row ? { pass: 'success', fail: 'failure', pending: 'pending', none: '', cleared: '' }[row.checks] : ''
   }
   if (c === 'success') return { tone: 'success', word: 'checks pass' }
   if (c === 'pending') return { tone: 'warning', word: 'checks running' }

@@ -1,6 +1,6 @@
 // The Dashboard's wall of keys, from invented data.
 import { assert, test } from 'orca/testing'
-import { activeOnly, botKeys, buildDeck, DAY_MS, isActive, headLine, highlighted, isEmpty, keyById, kpiCounts, moveFocus, productRows, QUIET_ROW, rowsBehind, SITES_ROW, worstTone, type Box } from './deck'
+import { activeOnly, botKeys, buildDeck, DAY_MS, isActive, headLine, highlighted, isEmpty, keyById, kpiCounts, moveFocus, productRows, QUIET_ROW, rowsBehind, shownFailures, SITES_ROW, worstTone, type Box } from './deck'
 import { clock, type AgentRow, type PrRow } from './model'
 import { emptySnapshot, type Snapshot } from './protocol'
 import type { SiteRow } from './sites'
@@ -266,6 +266,35 @@ test('a chat whose failure a newer run cleared keeps its own grey key, in no cou
   const { view } = activeOnly(s, now)
   assert.deepEqual(rowsBehind(key.of, view).agents.map((a) => a.key), ['old'])
   assert.deepEqual(rowsBehind({ product: 'Gamma', part: 'idle' }, view).agents.map((a) => a.key), ['g1'])
+})
+
+test('shown failures: each counted once, only those on the page, and none that cannot be told apart', () => {
+  const now = 100 * DAY_MS
+  const red: AgentRow = { ...agent('r', 'errored'), failure: 'chat|r|1|1' }
+  const s: Snapshot = {
+    ...snap,
+    office: [{ product: 'Alpha', items: [red, { ...agent('g', 'idle'), failedAt: 1, failure: 'chat|g|1|1' }, agent('x', 'errored')] }, { product: 'Beta', items: [{ ...red, key: 'h', failure: 'chat|h|1|1' }] }],
+    ship: [{ product: 'Alpha', repo: 'a/b', error: null, prs: [{ ...pr(1, 'fail'), failures: ['ci|1', 'ci|2'] }, pr(2, 'fail')], latestRun: { name: 'CI', result: 'fail', url: '', at: 1, failure: 'ci|3' } }],
+    overview: [{ name: 'Helper', doing: '', open: 0, needsYou: 0, lastSaid: '', worktreeId: null, address: null, prs: [], workers: [{ key: 'w', label: 'w', state: 'errored', worktreeId: null, address: null, prs: [], failure: 'chat|r|1|1' }] }],
+    activeDays: 15,
+    lastActive: { Alpha: now }
+  }
+  assert.deepEqual(shownFailures(activeOnly(s, now).view), [
+    { kind: 'chat', ids: ['chat|r|1|1'] },
+    { kind: 'chat', ids: ['chat|g|1|1'] },
+    { kind: 'ci', ids: ['ci|3'] },
+    { kind: 'pr', ids: ['ci|1', 'ci|2'] }
+  ])
+  assert.equal(shownFailures(s).length, 5, 'the Details tabs also list the inactive project')
+  assert.deepEqual(shownFailures(emptySnapshot()), [])
+})
+
+test('a cleared run and pull request keep their keys, with no red and in no count', () => {
+  const s: Snapshot = { ...snap, sites: [], ship: [{ product: 'Gamma', repo: 'a/b', error: null, prs: [pr(1, 'cleared'), pr(2, 'pass')], latestRun: { name: 'CI', result: 'cleared', url: '', at: 1 } }], office: [] }
+  const deck = buildDeck(s, 1)
+  const keys = deck.rows.flatMap((r) => r.keys).filter((k) => k.id.startsWith('Gamma:') && !k.head)
+  assert.deepEqual(keys.map((k) => [k.label, k.sub, k.tone]).sort(), [['2 PRs', 'checks cleared', 'neutral'], ['CI', 'CI cleared', 'neutral']])
+  assert.equal(deck.kpis.find((k) => k.id === 'kpi:prsFailing')?.value, '0')
 })
 
 test("a bot's drawer opens with 'Open <bot>'s home', which shows its home workspace; no home, no button", () => {
